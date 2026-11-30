@@ -5858,7 +5858,15 @@ class ImportClient
      *         @type string|null $homeUrl                 WordPress home URL.
      *         @type string|null $siteUrl                 WordPress site URL.
      *         @type string|null $tablePrefix             WordPress database
-     *                                                    table prefix.
+     *                                                    table prefix from preflight
+     *                                                    (the selected site's prefix on multisite).
+     *         @type array|null  $multisite {
+     *             Selected network site, or null when no site was selected.
+     *
+     *             @type int    $siteId     Selected site ID.
+     *             @type string $basePrefix Network prefix used by the user tables.
+     *             @type string $sitePrefix Prefix used by the selected site's tables.
+     *         }
      *         @type string|null $wordpressDatabaseCharset Charset used by
      *                                                     WordPress.
      *         @type string|null $serverDatabaseCharset   Database server's
@@ -5885,6 +5893,7 @@ class ImportClient
      *         homeUrl: string|null,
      *         siteUrl: string|null,
      *         tablePrefix: string|null,
+     *         multisite: array{siteId: int, basePrefix: string, sitePrefix: string}|null,
      *         wordpressDatabaseCharset: string|null,
      *         serverDatabaseCharset: string|null,
      *         contentDirectory: string|null,
@@ -5904,6 +5913,7 @@ class ImportClient
         $database = $preflight_data["database"] ?? [];
         $wordpress = $database["wp"] ?? [];
         $paths_urls = $wordpress["paths_urls"] ?? [];
+        $selection = $wordpress["multisite"]["selection"] ?? null;
         $runtime_manifest = runtime_manifest_for($preflight_data);
         // With no options, credential resolution finds only the stored key.
         $stored_key = self::resolve_credential([], $this->remote_state_directory);
@@ -5929,6 +5939,14 @@ class ImportClient
                 "homeUrl" => $wordpress["home"] ?? null,
                 "siteUrl" => $wordpress["siteurl"] ?? null,
                 "tablePrefix" => $wordpress["table_prefix"] ?? null,
+                "multisite" => is_array($selection) ? [
+                    "siteId" => $selection["site_id"],
+                    "basePrefix" => $selection["base_prefix"],
+                    "sitePrefix" => MultisiteTarget::get_site_table_prefix(
+                        $selection["base_prefix"],
+                        $selection["site_id"]
+                    ),
+                ] : null,
                 "wordpressDatabaseCharset" => $wordpress["wpdb_charset"] ?? null,
                 "serverDatabaseCharset" => $database["server_charset"] ?? null,
                 "contentDirectory" => $paths_urls["content_dir"] ?? null,
