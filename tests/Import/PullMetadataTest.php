@@ -206,7 +206,7 @@ class PullMetadataTest extends TestCase
                 'data' => [
                     'database' => [
                         'wp' => [
-                            'table_prefix' => 'ntmozf_',
+                            'table_prefix' => $sitePrefix,
                             'multisite' => [
                                 'selection' => [
                                     'site_id' => $siteId,
@@ -227,7 +227,7 @@ class PullMetadataTest extends TestCase
 
         $sourceSite = $this->readMetadata()['sourceSite'];
 
-        $this->assertSame('ntmozf_', $sourceSite['tablePrefix']);
+        $this->assertSame($sitePrefix, $sourceSite['tablePrefix']);
         $this->assertSame([
             'siteId' => $siteId,
             'basePrefix' => 'ntmozf_',

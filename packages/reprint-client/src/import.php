@@ -5858,8 +5858,8 @@ class ImportClient
      *         @type string|null $homeUrl                 WordPress home URL.
      *         @type string|null $siteUrl                 WordPress site URL.
      *         @type string|null $tablePrefix             WordPress database
-     *                                                    table prefix (the base
-     *                                                    prefix on multisite).
+     *                                                    table prefix from preflight
+     *                                                    (the selected site's prefix on multisite).
      *         @type array|null  $multisite {
      *             Selected network site, or null when no site was selected.
      *
