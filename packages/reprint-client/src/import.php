@@ -8286,8 +8286,8 @@ class ImportClient
                 throw new InvalidArgumentException('Cannot change --site-admin while resuming db-apply.');
             }
             if ($is_resume) {
-                // Selected-site cleanup and URL replacements belong to the
-                // target this apply started in.
+                // A resume in another database would run the selected-site
+                // cleanup against tables this apply never imported.
                 $target_fields = $target['engine'] === 'sqlite'
                     ? ['engine', 'db', 'sqlite_path'] : ['engine', 'host', 'port', 'db'];
                 foreach ($target_fields as $field) {

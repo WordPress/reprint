@@ -99,7 +99,7 @@ The source can use MySQL or SQLite Database Integration 2.x/3.x. Reprint uses th
 
 Direct `db-pull --sql-output=mysql` is rejected for multisite. Use `pull-db`, or download with `db-pull` and apply with `db-apply`, so the single-site setup runs before the site is used.
 
-Run the same command again to resume an interrupted apply. After initialization starts, keep the same target database, URL replacements, and site administrator. Until the target records its first SQL group, resume rechecks the target; only an empty Reprint progress table is allowed. Each apply acquires the target database lock before checking or changing tables.
+Run the same command again to resume an interrupted apply. Once SQL has started, keep the same target database, URL replacements, and site administrator; an apply stopped before then starts again from the beginning. The target may already hold tables. As in a single-site apply, each source table replaces the target table with the same name, and other tables stay. Each apply acquires the target database lock before changing tables.
 
 The new site URL must be an HTTP(S) origin without credentials, a path, query, or fragment. The URL parser normalizes scheme and host case, default ports, and international names (café.test becomes xn--caf-dma.test). IP addresses are accepted, including IPv4 aliases such as 127.1, which becomes 127.0.0.1. These choices are checked at the command boundary before target tables change.
 
