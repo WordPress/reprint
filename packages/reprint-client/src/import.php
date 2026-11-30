@@ -8247,7 +8247,7 @@ class ImportClient
             $has_unfinished_apply
             && !in_array(
                 $current_stage,
-                ["database-start", "database-initialize", "sql", "database-cleanup"],
+                ["database-start", "sql", "database-cleanup"],
                 true,
             )
         ) {
@@ -8266,7 +8266,7 @@ class ImportClient
 
         $apply_state = $this->get_state()->apply;
         $is_resume = $has_unfinished_apply
-            && in_array($current_stage, ["database-initialize", "sql", "database-cleanup"], true);
+            && in_array($current_stage, ["sql", "database-cleanup"], true);
 
         // A resumed apply keeps its URL replacements when the CLI omits them.
         // A fresh apply must not inherit replacements from an older lifecycle.
@@ -8465,11 +8465,7 @@ class ImportClient
                 return;
             }
 
-            // Reprint 0.11.11 and earlier saved the database-initialize stage
-            // for a selected multisite apply before creating and clearing the
-            // position table. An apply stopped there has run no SQL, so a newer
-            // client that picks it up starts from the beginning, like a fresh one.
-            if (!$is_resume || $this->get_state()->active_resumable_command->current_stage === 'database-initialize') {
+            if (!$is_resume) {
                 $this->reset_database_import_position($connection);
                 $this->get_state()->active_resumable_command->current_stage = "sql";
                 $this->get_state()->active_resumable_command->remote_cursor = null;
