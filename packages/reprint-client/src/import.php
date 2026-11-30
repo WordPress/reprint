@@ -5578,7 +5578,7 @@ class ImportClient
             && !empty($this->get_state()->preflight_record()['data']['database']['wp']['multisite']['selection'])) {
             throw new InvalidArgumentException(
                 'A selected multisite export does not support --sql-output=mysql. '
-                . 'Use pull-db with an empty MySQL target and --new-site-url.'
+                . 'Use pull-db with a MySQL target and --new-site-url.'
             );
         }
         $state_command = $this->get_state()->active_resumable_command->command_name ?? null;
@@ -8103,11 +8103,7 @@ class ImportClient
             $database = new PdoDatabaseConnection($pdo, $sqlite_pdo);
             if ($import_command !== null) {
                 $database->lock_sqlite_database();
-                // Selected-site imports check for an empty target before adding
-                // their progress table. Ordinary imports may replace tables.
-                if (!is_array($this->get_state()->preflight_record()['data']['database']['wp']['multisite']['selection'] ?? null)) {
-                    $this->create_database_import_position_table($database);
-                }
+                $this->create_database_import_position_table($database);
             }
 
             return [
@@ -8179,9 +8175,7 @@ class ImportClient
         $database = new MysqliDatabaseConnection($mysqli);
         if ($import_command !== null) {
             $this->lock_database_import_target($database, $target_db, $import_command);
-            if (!is_array($this->get_state()->preflight_record()['data']['database']['wp']['multisite']['selection'] ?? null)) {
-                $this->create_database_import_position_table($database);
-            }
+            $this->create_database_import_position_table($database);
         }
 
         return [
@@ -8292,7 +8286,8 @@ class ImportClient
                 throw new InvalidArgumentException('Cannot change --site-admin while resuming db-apply.');
             }
             if ($is_resume) {
-                // The saved empty-database check applies only to this target.
+                // Selected-site cleanup and URL replacements belong to the
+                // target this apply started in.
                 $target_fields = $target['engine'] === 'sqlite'
                     ? ['engine', 'db', 'sqlite_path'] : ['engine', 'host', 'port', 'db'];
                 foreach ($target_fields as $field) {
@@ -8431,7 +8426,6 @@ class ImportClient
             "db.sql\n" . $this->remote_reprint_api_url . "\n" . $encoded_url_mapping,
         );
 
-        $multisite_target = $this->get_multisite_target();
         $target_engine = $target["engine"];
         [$connection, $connection_label] = $this->create_target_database_connection(
             $target,
@@ -8463,20 +8457,6 @@ class ImportClient
         $byte_offset = 0;
         $statements_executed = 0;
         try {
-            if ($multisite_target !== null) {
-                if (!$is_resume) {
-                    $multisite_target->assert_empty_database($connection);
-                    // Save the empty-target check before CREATE TABLE. A process
-                    // dying after creation must not reject its own progress table.
-                    $this->get_state()->active_resumable_command->current_stage = 'database-initialize';
-                    $this->save_state();
-                } elseif ($this->get_state()->active_resumable_command->current_stage === 'database-initialize') {
-                    // Other applications may have filled the target while this
-                    // process was stopped. Only our empty progress table may exist.
-                    $multisite_target->assert_empty_database($connection, self::DATABASE_IMPORT_POSITION_TABLE);
-                }
-                $this->create_database_import_position_table($connection);
-            }
             if (
                 $is_resume
                 && $this->get_state()->active_resumable_command->current_stage === "database-cleanup"
@@ -8485,9 +8465,10 @@ class ImportClient
                 return;
             }
 
+            // Reprint 0.11.11 and earlier saved database-initialize before a
+            // selected multisite apply removed the old target cursor. Such an
+            // apply repeats this reset before SQL.
             if (!$is_resume || $this->get_state()->active_resumable_command->current_stage === 'database-initialize') {
-                // Keep the initialization stage until the old target cursor is
-                // gone. A process which stops here repeats this reset before SQL.
                 $this->reset_database_import_position($connection);
                 $this->get_state()->active_resumable_command->current_stage = "sql";
                 $this->get_state()->active_resumable_command->remote_cursor = null;
@@ -8519,11 +8500,6 @@ class ImportClient
                             "db-apply",
                         );
                     }
-                } elseif ($multisite_target !== null) {
-                    // The first SQL group only sets connection options. Without
-                    // its target cursor, this apply has not created application
-                    // tables, even if the local state already says "sql".
-                    $multisite_target->assert_empty_database($connection, self::DATABASE_IMPORT_POSITION_TABLE);
                 }
             }
 

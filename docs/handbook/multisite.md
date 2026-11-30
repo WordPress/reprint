@@ -13,9 +13,9 @@ php reprint.phar keygen 'https://network.example/shop/?reprint-api' \
 
 [Authorize the printed Migration Token](https://developer.wordpress.org/reprint/getting-started/authorize-client/) in Network Admin. If the settings ask for a connection token instead, skip key generation and replace the private-key flag below with `--secret='NETWORK_TOKEN'` using the saved token.
 
-## 2. Copy into an empty destination
+## 2. Copy into the destination
 
-Create the destination directories and an empty MySQL or SQLite target. Supply `--new-site-url`. The selected site's existing administrators keep their roles. If you want to grant administrator access to an imported user, add `--site-admin=LOGIN`; `LOGIN` must identify a user included in the selected site's export. The example prepares files and SQLite data for https://shop.example without starting a development server (`--runtime=none --start-runtime=none`; see [runtime options on pull](https://developer.wordpress.org/reprint/reference/runtime/#runtime-options-on-pull)):
+Create the destination directories and a MySQL or SQLite target. The target database may already hold tables, such as those of a fresh WordPress install. Supply `--new-site-url`. The selected site's existing administrators keep their roles. If you want to grant administrator access to an imported user, add `--site-admin=LOGIN`; `LOGIN` must identify a user included in the selected site's export. The example prepares files and SQLite data for https://shop.example without starting a development server (`--runtime=none --start-runtime=none`; see [runtime options on pull](https://developer.wordpress.org/reprint/reference/runtime/#runtime-options-on-pull)):
 
 ```sh
 php reprint.phar pull 'https://network.example/shop/?reprint-api' \
@@ -56,7 +56,7 @@ Reprint does not delete the source site or change DNS.
 
 ## Supported layouts and databases
 
-The destination must be an empty single-site database. Merging into an existing database and pushing into a multisite network are not supported. The new site address must be an HTTP(S) origin without a path, query, or fragment.
+Importing replaces destination tables that have the same names as the source tables, including the shared `users` and `usermeta` tables, and leaves other tables in place. It does not merge rows into existing tables. Pushing into a multisite network is not supported. The new site address must be an HTTP(S) origin without a path, query, or fragment.
 
 Legacy `blogs.dir` uploads, custom upload or content directories, shared custom source user tables, and symlinks in selected paths are rejected. Cache and database drop-ins are not copied. Unnumbered plugin tables can stop the export because Reprint cannot assume that their data belongs to the selected site.
 

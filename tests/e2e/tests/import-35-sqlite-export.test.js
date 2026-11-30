@@ -444,7 +444,7 @@ describe.each([
         assert.ok(JSON.stringify(stale.json || stale.chunks).includes('replaced or are missing'));
     });
 
-    it('rejects an existing SQLite target without changing its tables or rows', () => {
+    it('imports into an existing SQLite target without changing unrelated tables', () => {
         const directory = createTempDir('e2e-multisite-sqlite-occupied');
         const path = join(directory, 'target.sqlite');
         try {
@@ -455,14 +455,14 @@ describe.each([
                 extraArgs: ['--target-engine=sqlite', `--target-sqlite-path=${path}`,
                     '--target-db=sqlite_database', '--new-site-url=http://target.test', '--site-admin=shared'],
             });
-            assert.equal(result.exitCode, 1, result.stdout + result.stderr);
-            assert.ok((result.stdout + result.stderr).includes('empty target database; found table keep_this'));
-            assert.deepEqual(queryMysqlOnSqlite(path, 'SHOW TABLES').map(Object.values).flat(), ['keep_this']);
+            assert.equal(result.exitCode, 0, result.stdout + result.stderr);
             assert.deepEqual(queryMysqlOnSqlite(path, 'SELECT value FROM keep_this'), [{ value: 'Existing local data' }]);
+            const prefix = version === 'mysql' ? 'network_' : 'wp_';
+            assert.deepEqual(queryMysqlOnSqlite(path, `SELECT post_content FROM ${prefix}7_posts WHERE ID=100`), [{ post_content: 'Only site 7' }]);
         } finally { cleanupTempDir(directory); }
     });
 
-    for (const stage of ['database-initialize', 'sql', 'database-cleanup']) {
+    for (const stage of ['database-start', 'sql', 'database-cleanup']) {
         for (const when of ['before', 'after']) {
             // The pause fixture runs the importer in Linux PHP and kills it, and
             // a signal from WSL cannot reach a native Windows importer.
@@ -491,7 +491,7 @@ describe.each([
                     assert.equal((await finished).signal, 'SIGKILL');
                     const args = ['--target-engine=sqlite', `--target-sqlite-path=${path}`,
                         '--target-db=sqlite_database', '--new-site-url=http://target.test', '--site-admin=shared'];
-                    if (stage === 'sql') {
+                    if (stage === 'sql' && when === 'after') {
                         const otherPath = join(directory, 'other.sqlite');
                         queryMysqlOnSqlite(otherPath, 'CREATE TABLE keep_this (value text)');
                         const changed = runImporter(url, directory, 'db-apply', {

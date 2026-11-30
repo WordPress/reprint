@@ -13,7 +13,6 @@ final class MultisiteSqliteTargetTest extends TestCase {
         $pdo = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=target');
         $database = new PdoDatabaseConnection($pdo, $pdo->get_connection()->get_pdo());
         $target = new MultisiteTarget(['site_id'=>7, 'network_id'=>1, 'base_prefix'=>'wp_'], 'http://target.test');
-        $target->assert_empty_database($database);
         foreach ([
             'CREATE TABLE wp_users (ID bigint PRIMARY KEY, user_login varchar(60))',
             "INSERT INTO wp_users VALUES (1,'alice')",

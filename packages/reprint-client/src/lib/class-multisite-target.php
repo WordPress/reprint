@@ -103,27 +103,6 @@ class MultisiteTarget {
     }
 
     /**
-     * Reject existing target tables before any imported DROP TABLE can run.
-     *
-     * @param string|null $empty_progress_table Reprint's empty progress table,
-     *     allowed only when resuming before any SQL group was recorded.
-     */
-    public function assert_empty_database(DatabaseConnection $database, ?string $empty_progress_table = null): void
-    {
-        $tables = $database->query('SHOW TABLES');
-        $row = $tables->fetch(\PDO::FETCH_NUM);
-        if ($row !== false && $row[0] === $empty_progress_table) {
-            $quoted_table = '`' . str_replace('`', '``', $row[0]) . '`';
-            if ($database->query("SELECT 1 FROM {$quoted_table} LIMIT 1")->fetchColumn() === false) {
-                $row = $tables->fetch(\PDO::FETCH_NUM);
-            }
-        }
-        if ($row !== false) {
-            throw new InvalidArgumentException('A selected multisite pull requires an empty target database; found table ' . $row[0] . '.');
-        }
-    }
-
-    /**
      * Idempotent cleanup: SQL import has completed, but WordPress has not booted yet.
      *
      * @param string|null $site_admin Imported login to grant administrator access,
