@@ -8465,9 +8465,10 @@ class ImportClient
                 return;
             }
 
-            // Reprint 0.11.11 and earlier saved database-initialize before a
-            // selected multisite apply removed the old target cursor. Such an
-            // apply repeats this reset before SQL.
+            // Reprint 0.11.11 and earlier saved the database-initialize stage
+            // for a selected multisite apply before creating and clearing the
+            // position table. An apply stopped there has run no SQL, so a newer
+            // client that picks it up starts from the beginning, like a fresh one.
             if (!$is_resume || $this->get_state()->active_resumable_command->current_stage === 'database-initialize') {
                 $this->reset_database_import_position($connection);
                 $this->get_state()->active_resumable_command->current_stage = "sql";
