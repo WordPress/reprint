@@ -133,7 +133,7 @@ class MultisiteTarget {
     {
         $source = $this->source;
         $base_prefix = $source['base_prefix'];
-        $site_prefix = $this->get_table_prefix();
+        $site_prefix = self::get_site_table_prefix($base_prefix, $source['site_id']);
         if ($site_admin !== null) {
             $user = $database->query(
                 "SELECT ID FROM `{$base_prefix}users` WHERE user_login = ?",
@@ -252,15 +252,21 @@ class MultisiteTarget {
         foreach ($constants as $name => $value) {
             $php .= "if (!defined(" . var_export($name, true) . ")) { define(" . var_export($name, true) . ", " . var_export($value, true) . "); }\n";
         }
-        return $php . '$table_prefix = ' . var_export($this->get_table_prefix(), true) . ";\n"
+        $site_prefix = self::get_site_table_prefix($this->source['base_prefix'], $this->source['site_id']);
+        return $php . '$table_prefix = ' . var_export($site_prefix, true) . ";\n"
             . "if (!defined('ABSPATH')) { define('ABSPATH', __DIR__ . '/'); }\n"
             . "require_once ABSPATH . 'wp-settings.php';\n";
     }
 
-    /** Match WordPress's source table names and its saved role and capability keys. */
-    private function get_table_prefix(): string
+    /**
+     * Match WordPress's source table names and its saved role and capability keys.
+     *
+     * @param string $base_prefix Network table prefix.
+     * @param int    $site_id Selected site ID.
+     */
+    public static function get_site_table_prefix(string $base_prefix, int $site_id): string
     {
-        return $this->source['base_prefix'] . ( $this->source['site_id'] === 1 ? '' : $this->source['site_id'] . '_' );
+        return $base_prefix . ( $site_id === 1 ? '' : $site_id . '_' );
     }
 
     /**

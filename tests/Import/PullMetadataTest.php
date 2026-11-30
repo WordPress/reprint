@@ -127,6 +127,7 @@ class PullMetadataTest extends TestCase
             'homeUrl' => null,
             'siteUrl' => null,
             'tablePrefix' => null,
+            'multisite' => null,
             'wordpressDatabaseCharset' => null,
             'serverDatabaseCharset' => null,
             'contentDirectory' => null,
@@ -183,6 +184,7 @@ class PullMetadataTest extends TestCase
             'homeUrl' => 'https://example.com',
             'siteUrl' => 'https://example.com/wordpress',
             'tablePrefix' => 'wp_4_',
+            'multisite' => null,
             'wordpressDatabaseCharset' => 'utf8mb3',
             'serverDatabaseCharset' => 'latin1',
             'contentDirectory' => '/srv/htdocs/wp-content',
@@ -194,6 +196,51 @@ class PullMetadataTest extends TestCase
             ],
             'extraDirectories' => ['/scripts'],
         ], $metadata['sourceSite']);
+    }
+
+    /** @dataProvider selectedSitePrefixes */
+    public function testPullMetadataReportsSelectedMultisiteSite(int $siteId, string $sitePrefix): void
+    {
+        $this->writeState([
+            'preflight' => [
+                'data' => [
+                    'database' => [
+                        'wp' => [
+                            'table_prefix' => 'ntmozf_',
+                            'multisite' => [
+                                'selection' => [
+                                    'site_id' => $siteId,
+                                    'network_id' => 1,
+                                    'base_prefix' => 'ntmozf_',
+                                    'home_url' => 'https://example.com',
+                                    'site_url' => 'https://example.com',
+                                    'content_url' => 'https://example.com/wp-content',
+                                    'uploads_url' => 'https://example.com/wp-content/uploads',
+                                    'network_content_url' => 'https://example.com/wp-content',
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        $sourceSite = $this->readMetadata()['sourceSite'];
+
+        $this->assertSame('ntmozf_', $sourceSite['tablePrefix']);
+        $this->assertSame([
+            'siteId' => $siteId,
+            'basePrefix' => 'ntmozf_',
+            'sitePrefix' => $sitePrefix,
+        ], $sourceSite['multisite']);
+    }
+
+    public static function selectedSitePrefixes(): array
+    {
+        return [
+            'subsite' => [2, 'ntmozf_2_'],
+            'site 1' => [1, 'ntmozf_'],
+        ];
     }
 
     /**

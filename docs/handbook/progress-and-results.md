@@ -195,6 +195,8 @@ php reprint.phar pull-metadata 'https://example.com/?reprint-api' --state-dir=./
 
 This makes no network request. The source address selects the saved remote. The result includes `hasCompletedOnce`, artifact availability, `sourceSite`, and `key`. `sourceSite` contains the source WordPress home and site URLs, table prefix, reported charsets, and the WordPress version it runs (`wordpressVersion`); unavailable fields are null. `key` contains the stored key's `id`, private-key `path`, and enrollable `publicKey`, or is null when no key is stored.
 
+`sourceSite.multisite` describes the network site selected in the saved preflight. It is null when no site was selected, including single-site sources and when there is no saved preflight. For site 2 on a network with the prefix `ntmozf_`, it is `{"siteId":2,"basePrefix":"ntmozf_","sitePrefix":"ntmozf_2_"}`. The `basePrefix` is used by the shared `users` and `usermeta` tables. The `sitePrefix` is used by the selected site's tables and equals `basePrefix` for site 1. The existing `sourceSite.tablePrefix` still reports the network base prefix for multisite sources.
+
 `hasCompletedOnce` records a past completed pull. It does not prove that the current invocation completed. Check that invocation's exit code and report. Captured output can include the data object followed by a command report; do not decode all stdout as one JSON document.
 
 Other files under the state directory are private implementation details and can change between client versions. Earlier documentation described `pull/state.json`, `volatile-files.json`, and the directory layout; do not read or edit them from a product. The supported contract is the exit code, the final command report, `progress.json`, and `pull-metadata`.
