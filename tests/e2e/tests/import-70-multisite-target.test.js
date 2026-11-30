@@ -158,7 +158,7 @@ describe('Pull a selected site into a fresh single site', () => {
         assert.ok((await networkAdmin.text()).includes('Multisite support is not enabled.'));
     }, 300000);
 
-    it('rejects a non-empty target without changing or adding database tables', async () => {
+    it('imports into a non-empty target without changing unrelated tables', async () => {
         const directory = createTempDir('e2e-multisite-existing');
         directories.push(directory);
         const connection = await createMysqlConnection();
@@ -175,12 +175,11 @@ describe('Pull a selected site into a fresh single site', () => {
                     `--new-site-url=${targetUrl}`, '--site-admin=shared',
                 ],
             });
-            assert.equal(result.exitCode, 1);
-            assert.ok((result.stdout + result.stderr).includes('empty target database; found table keep_this'));
-            const [tables] = await connection.query(`SHOW TABLES FROM \`${databases[1]}\``);
-            assert.deepEqual(tables.map(row => Object.values(row)[0]), ['keep_this']);
+            assert.equal(result.exitCode, 0, result.stdout + result.stderr);
             const [rows] = await connection.query(`SELECT value FROM \`${databases[1]}\`.keep_this`);
             assert.deepEqual(rows.map(row => row.value), ['Existing local data']);
+            const [[post]] = await connection.query(`SELECT post_content FROM \`${databases[1]}\`.network_7_posts WHERE ID=100`);
+            assert.equal(post.post_content, 'Only site 7');
         } finally { await connection.end(); }
     });
 
@@ -388,7 +387,7 @@ describe('Pull a selected site into a fresh single site', () => {
             const [tables] = await connection.query(`SHOW TABLES FROM \`${database}\``);
             assert.deepEqual(tables.map(row => Object.values(row)[0]), ['network_7_posts']);
             assert.equal(result.exitCode, 1);
-            assert.ok((result.stdout + result.stderr).includes('Use pull-db with an empty MySQL target'));
+            assert.ok((result.stdout + result.stderr).includes('Use pull-db with a MySQL target'));
         } finally { await connection.end(); }
     });
 
@@ -512,9 +511,9 @@ describe('Pull a selected site into a fresh single site', () => {
         }
     }, 180000);
 
-    // Kill on both sides of each durable boundary: before progress-table creation,
+    // Kill on both sides of each durable boundary: when the apply starts,
     // before SQL starts, and before cleanup. No private state is rewritten.
-    for (const [stage, when] of ['database-initialize', 'sql', 'database-cleanup']
+    for (const [stage, when] of ['database-start', 'sql', 'database-cleanup']
         .flatMap(stage => ['before', 'after'].map(when => [stage, when]))) {
         it(`resumes after process death ${when} saving ${stage}`, async () => {
             const directory = createTempDir('e2e-multisite-killed');
@@ -541,9 +540,16 @@ describe('Pull a selected site into a fresh single site', () => {
                 assert.equal(killed.signal, 'SIGKILL');
                 const state = JSON.parse(readFileSync(join(pullStateDirectory(directory, url), 'state.json'), 'utf8'));
                 const active = state.active_resumable_command;
-                const priorStage = { 'database-initialize': 'database-start', sql: 'database-initialize', 'database-cleanup': 'sql' };
-                assert.equal(active.current_stage, when === 'after' ? stage : priorStage[stage]);
-                if (stage === 'sql') {
+                if (stage === 'database-start' && when === 'before') {
+                    // Nothing of this apply was saved; the next run starts afresh.
+                    assert.notEqual(active.command_name, 'db-apply');
+                } else {
+                    const priorStage = { sql: 'database-start', 'database-cleanup': 'sql' };
+                    assert.equal(active.current_stage, when === 'after' ? stage : priorStage[stage]);
+                }
+                if (stage === 'sql' && when === 'after') {
+                    // Before SQL starts, the next run is a fresh apply and may
+                    // choose another target. After that, the target is fixed.
                     const otherDatabase = database + '_other';
                     databases.push(otherDatabase);
                     await connection.query(`CREATE DATABASE \`${otherDatabase}\``);
@@ -557,18 +563,10 @@ describe('Pull a selected site into a fresh single site', () => {
                     const [[kept]] = await connection.query(`SELECT value FROM \`${otherDatabase}\`.keep_this`);
                     assert.equal(kept.value, 'Existing local data');
 
-                    // Another application can populate the same target while
-                    // the importer is stopped. Its old empty check is not enough.
+                    // A table created while the importer is stopped is replaced
+                    // by the source table, as in a single-site apply.
                     await connection.query(`CREATE TABLE \`${database}\`.network_7_posts (ID bigint PRIMARY KEY, post_content text)`);
                     await connection.query(`INSERT INTO \`${database}\`.network_7_posts VALUES (999, 'Created while stopped')`);
-                    const occupied = runImporter(url, directory, 'db-apply', {
-                        secret: getSiteSecret(site), autoResume: false, extraArgs: targetArgs(database),
-                    });
-                    const [rows] = await connection.query(`SELECT ID, post_content FROM \`${database}\`.network_7_posts`);
-                    assert.deepEqual(rows.map(row => [Number(row.ID), row.post_content]), [[999, 'Created while stopped']]);
-                    assert.equal(occupied.exitCode, 1);
-                    assert.ok((occupied.stdout + occupied.stderr).includes('empty target database; found table network_7_posts'));
-                    await connection.query(`DROP TABLE \`${database}\`.network_7_posts`);
                 }
                 const resumed = runImporter(url, directory, 'db-apply', {
                     secret: getSiteSecret(site), autoResume: false, extraArgs: targetArgs(database),
@@ -578,6 +576,8 @@ describe('Pull a selected site into a fresh single site', () => {
                 assert.deepEqual(sites.map(row => Number(row.blog_id)), [7]);
                 const [[post]] = await connection.query(`SELECT post_content FROM \`${database}\`.network_7_posts WHERE ID=100`);
                 assert.equal(post.post_content, 'Only site 7');
+                const [[stopped]] = await connection.query(`SELECT COUNT(*) AS count FROM \`${database}\`.network_7_posts WHERE ID=999`);
+                assert.equal(Number(stopped.count), 0);
                 const [[activation]] = await connection.query(`SELECT option_value FROM \`${database}\`.network_7_options WHERE option_name='active_plugins'`);
                 assert.equal(activation.option_value, 'a:2:{i:0;s:19:"network-fixture.php";i:1;s:19:"a-local-fixture.php";}');
                 const [[grant]] = await connection.query(`SELECT meta_value FROM \`${database}\`.network_usermeta m JOIN \`${database}\`.network_users u ON m.user_id=u.ID WHERE u.user_login='shared' AND m.meta_key='network_7_capabilities'`);

@@ -460,15 +460,6 @@ class MultisiteTargetTest extends MySQLDumpProducerTestBase
         $this->assertSame(2, (int) $this->pdo->query('SELECT COUNT(*) FROM wp_usermeta WHERE user_id=7')->fetchColumn());
     }
 
-    /** An existing database must be rejected before any source DROP TABLE executes. */
-    public function test_existing_target_database_is_rejected(): void
-    {
-        $this->pdo->exec('CREATE TABLE existing_data (id int PRIMARY KEY)');
-        $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('empty target database');
-        $this->target()->assert_empty_database(new PdoDatabaseConnection($this->pdo));
-    }
-
     /** Source constants and credentials are replaced, not layered behind target overrides. */
     public function test_wp_config_adopts_the_site_prefix_and_shared_user_tables(): void
     {

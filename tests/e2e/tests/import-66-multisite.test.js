@@ -257,13 +257,14 @@ define('BLOG_ID_CURRENT_SITE', 1);
         }, 300000);
     }
 
-    it('rejects an existing target database before importing site tables', async () => {
+    it('imports a selected site into a database that already holds unrelated tables', async () => {
         const target = { directory: createTempDir('e2e-multisite-nonempty'), database: 'e2e_multisite_nonempty' };
         targets.push(target);
         const connection = await createMysqlConnection();
         await connection.query(`CREATE DATABASE \`${target.database}\``);
-        await connection.query(`CREATE TABLE \`${target.database}\`.keep_this (value text)`);
-        await connection.query(`INSERT INTO \`${target.database}\`.keep_this VALUES ('existing local data')`);
+        // A fresh single-site install under another prefix, as on a WordPress.com target.
+        await connection.query(`CREATE TABLE \`${target.database}\`.wp_options (option_name varchar(191) PRIMARY KEY, option_value longtext)`);
+        await connection.query(`INSERT INTO \`${target.database}\`.wp_options VALUES ('siteurl', 'http://existing.test')`);
         try {
             const result = runImporter(`${fixture.sites[7].url}/?reprint-api`, target.directory, 'pull-db', {
                 secret: getSiteSecret(site), skipPreflight: true, autoResume: false,
@@ -271,12 +272,15 @@ define('BLOG_ID_CURRENT_SITE', 1);
                     '--target-user=e2e_admin', '--target-pass=e2e_password', `--target-db=${target.database}`,
                     '--new-site-url=http://localhost:9147', '--site-admin=chosen'],
             });
-            assert.equal(result.exitCode, 1);
-            assert.ok((result.stdout + result.stderr).includes('empty target database; found table keep_this'));
-            const [[row]] = await connection.query(`SELECT value FROM \`${target.database}\`.keep_this`);
-            assert.equal(row.value, 'existing local data');
+            assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+            const [[row]] = await connection.query(`SELECT option_value FROM \`${target.database}\`.wp_options WHERE option_name='siteurl'`);
+            assert.equal(row.option_value, 'http://existing.test');
+            const [[home]] = await connection.query(`SELECT option_value FROM \`${target.database}\`.network_7_options WHERE option_name='home'`);
+            assert.equal(home.option_value, 'http://localhost:9147');
             const [tables] = await connection.query(`SHOW TABLES FROM \`${target.database}\``);
-            assert.deepEqual(tables.map(row => Object.values(row)[0]), ['keep_this']);
+            const tableNames = tables.map(row => Object.values(row)[0]);
+            assert.ok(tableNames.includes('network_users'));
+            assert.ok(tableNames.every(name => !name.startsWith('__reprint_db_pull_progress_')), 'The completed apply removes its position table');
         } finally {
             await connection.end();
         }
