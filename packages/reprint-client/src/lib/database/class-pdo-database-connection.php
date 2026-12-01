@@ -60,6 +60,15 @@ class PdoDatabaseConnection implements DatabaseConnection {
         $this->sqlite_import_lock = $handle;
     }
 
+    /**
+     * Whether target SQL reaches SQLite through the MySQL-on-SQLite translator.
+     * The translator rejects some MySQL statements, such as RENAME TABLE.
+     */
+    public function uses_sqlite(): bool
+    {
+        return $this->get_prepared_database()->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
+    }
+
     public function query(string $sql, array $params = []): DatabaseResult
     {
         if ($params !== []) {

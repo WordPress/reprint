@@ -432,15 +432,16 @@ class MultisiteTargetTest extends MySQLDumpProducerTestBase
         $target = $this->target();
         $original_roles = $this->pdo->query('SELECT * FROM wp_usermeta ORDER BY umeta_id')->fetchAll();
         $target->configure_database($database, null);
-        $this->assertSame($original_roles, $this->pdo->query('SELECT * FROM wp_usermeta ORDER BY umeta_id')->fetchAll());
+        $this->assertSame(['wp_7_options', 'wp_7_usermeta', 'wp_7_users', 'wp_blogs', 'wp_site', 'wp_sitemeta'], $this->table_names());
+        $this->assertSame($original_roles, $this->pdo->query('SELECT * FROM wp_7_usermeta ORDER BY umeta_id')->fetchAll());
         $this->assertSame('wp-content/uploads/sites/7', $this->pdo->query("SELECT option_value FROM wp_7_options WHERE option_name='upload_path'")->fetchColumn());
         $target->configure_database($database, 'chosen');
-        $first = $this->pdo->query('SELECT * FROM wp_usermeta ORDER BY umeta_id')->fetchAll();
+        $first = $this->pdo->query('SELECT * FROM wp_7_usermeta ORDER BY umeta_id')->fetchAll();
         $target->configure_database($database, 'chosen');
-        $this->assertSame($first, $this->pdo->query('SELECT * FROM wp_usermeta ORDER BY umeta_id')->fetchAll());
-        $this->assertSame(serialize(['editor'=>true, 'custom_capability'=>true, 'administrator'=>true]), $this->pdo->query("SELECT meta_value FROM wp_usermeta WHERE user_id=5 AND meta_key='wp_7_capabilities'")->fetchColumn());
-        $this->assertSame(serialize(['administrator'=>true]), $this->pdo->query("SELECT meta_value FROM wp_usermeta WHERE user_id=6 AND meta_key='wp_7_capabilities'")->fetchColumn());
-        $this->assertSame('10', $this->pdo->query("SELECT meta_value FROM wp_usermeta WHERE user_id=5 AND meta_key='wp_7_user_level'")->fetchColumn());
+        $this->assertSame($first, $this->pdo->query('SELECT * FROM wp_7_usermeta ORDER BY umeta_id')->fetchAll());
+        $this->assertSame(serialize(['editor'=>true, 'custom_capability'=>true, 'administrator'=>true]), $this->pdo->query("SELECT meta_value FROM wp_7_usermeta WHERE user_id=5 AND meta_key='wp_7_capabilities'")->fetchColumn());
+        $this->assertSame(serialize(['administrator'=>true]), $this->pdo->query("SELECT meta_value FROM wp_7_usermeta WHERE user_id=6 AND meta_key='wp_7_capabilities'")->fetchColumn());
+        $this->assertSame('10', $this->pdo->query("SELECT meta_value FROM wp_7_usermeta WHERE user_id=5 AND meta_key='wp_7_user_level'")->fetchColumn());
         $this->assertSame('wp-content/uploads/sites/7', $this->pdo->query("SELECT option_value FROM wp_7_options WHERE option_name='upload_path'")->fetchColumn());
         $this->assertSame(serialize(['network/shared.php', 'same/shared.php', 'local/local.php']), $this->pdo->query("SELECT option_value FROM wp_7_options WHERE option_name='active_plugins'")->fetchColumn());
         $this->assertSame(5, (int) $this->pdo->query('SELECT COUNT(*) FROM wp_7_options')->fetchColumn());
@@ -452,24 +453,65 @@ class MultisiteTargetTest extends MySQLDumpProducerTestBase
         $this->assertSame('', $this->pdo->query("SELECT option_value FROM wp_7_options WHERE option_name='WPLANG'")->fetchColumn(), 'An explicit English choice must not inherit the network language');
 
         // Content authors can be imported without a current membership row.
-        $this->pdo->exec("INSERT INTO wp_users VALUES (7, 'former-author')");
+        $this->pdo->exec("INSERT INTO wp_7_users VALUES (7, 'former-author')");
         $author_target = new MultisiteTarget(['site_id'=>7, 'network_id'=>1, 'base_prefix'=>'wp_'], 'http://localhost:9000');
         $author_target->configure_database($database, 'former-author');
         $author_target->configure_database($database, 'former-author');
-        $this->assertSame(serialize(['administrator'=>true]), $this->pdo->query("SELECT meta_value FROM wp_usermeta WHERE user_id=7 AND meta_key='wp_7_capabilities'")->fetchColumn());
-        $this->assertSame(2, (int) $this->pdo->query('SELECT COUNT(*) FROM wp_usermeta WHERE user_id=7')->fetchColumn());
+        $this->assertSame(serialize(['administrator'=>true]), $this->pdo->query("SELECT meta_value FROM wp_7_usermeta WHERE user_id=7 AND meta_key='wp_7_capabilities'")->fetchColumn());
+        $this->assertSame(2, (int) $this->pdo->query('SELECT COUNT(*) FROM wp_7_usermeta WHERE user_id=7')->fetchColumn());
+    }
+
+    /** A rerun replaces the users which an earlier import moved under the site prefix. */
+    public function test_rerun_replaces_site_users_from_an_earlier_import(): void
+    {
+        $database = new PdoDatabaseConnection($this->pdo);
+        $this->create_selected_site_users('earlier');
+        $this->target()->configure_database($database, 'earlier');
+        // The next dump recreates the network tables; the earlier site tables remain.
+        $this->create_selected_site_users('current');
+        $this->target()->configure_database($database, 'current');
+        $this->assertSame(['wp_7_options', 'wp_7_usermeta', 'wp_7_users', 'wp_sitemeta'], $this->table_names());
+        $this->assertSame(['current'], $this->pdo->query('SELECT user_login FROM wp_7_users')->fetchAll(PDO::FETCH_COLUMN));
+        $this->assertSame(['wp_7_capabilities', 'wp_7_user_level'], $this->pdo->query('SELECT meta_key FROM wp_7_usermeta ORDER BY meta_key')->fetchAll(PDO::FETCH_COLUMN));
+        // A replayed cleanup finds no network user tables and keeps the site's users.
+        $this->target()->configure_database($database, 'current');
+        $this->assertSame(['current'], $this->pdo->query('SELECT user_login FROM wp_7_users')->fetchAll(PDO::FETCH_COLUMN));
+    }
+
+    /** A cleanup that stopped after dropping stale site tables renames on replay. */
+    public function test_replayed_cleanup_finishes_an_interrupted_rename(): void
+    {
+        $database = new PdoDatabaseConnection($this->pdo);
+        $this->create_selected_site_users('current');
+        // MySQL commits DROP TABLE before RENAME TABLE runs.
+        $this->pdo->exec('DROP TABLE IF EXISTS wp_7_users, wp_7_usermeta');
+        $this->target()->configure_database($database, null);
+        $this->assertSame(['wp_7_options', 'wp_7_usermeta', 'wp_7_users', 'wp_sitemeta'], $this->table_names());
+        $this->assertSame(['current'], $this->pdo->query('SELECT user_login FROM wp_7_users')->fetchAll(PDO::FETCH_COLUMN));
+    }
+
+    /** The main site's tables already use the network prefix, so nothing moves. */
+    public function test_main_site_keeps_network_user_tables(): void
+    {
+        $this->pdo->exec("CREATE TABLE wp_users (ID bigint PRIMARY KEY, user_login varchar(60));
+            INSERT INTO wp_users VALUES (1,'alice');
+            CREATE TABLE wp_usermeta (umeta_id bigint AUTO_INCREMENT PRIMARY KEY, user_id bigint, meta_key varchar(255), meta_value longtext);
+            CREATE TABLE wp_options (option_id bigint AUTO_INCREMENT PRIMARY KEY, option_name varchar(191) UNIQUE, option_value longtext, autoload varchar(20));
+            CREATE TABLE wp_sitemeta (meta_id bigint AUTO_INCREMENT PRIMARY KEY, site_id bigint, meta_key varchar(255), meta_value longtext)");
+        $target = new MultisiteTarget(['site_id'=>1, 'network_id'=>1, 'base_prefix'=>'wp_'], 'http://localhost:9000');
+        $target->configure_database(new PdoDatabaseConnection($this->pdo), 'alice');
+        $this->assertSame(['wp_options', 'wp_sitemeta', 'wp_usermeta', 'wp_users'], $this->table_names());
+        $this->assertSame('10', $this->pdo->query("SELECT meta_value FROM wp_usermeta WHERE meta_key='wp_user_level'")->fetchColumn());
     }
 
     /** Source constants and credentials are replaced, not layered behind target overrides. */
-    public function test_wp_config_adopts_the_site_prefix_and_shared_user_tables(): void
+    public function test_wp_config_adopts_the_site_prefix_for_every_table(): void
     {
         foreach ([1 => 'wp_', 7 => 'wp_7_'] as $site_id => $prefix) {
             $target = new MultisiteTarget(['site_id'=>$site_id, 'network_id'=>1, 'base_prefix'=>'wp_'], 'http://localhost:9000');
             $config = $target->get_wp_config(['db'=>'clone','user'=>'local','pass'=>"a'b",'host'=>'127.0.0.1','port'=>3306]);
             $this->assertStringContainsString("\$table_prefix = '{$prefix}';", $config);
-            $this->assertStringContainsString("define('CUSTOM_USER_TABLE', 'wp_users')", $config);
-            $this->assertStringContainsString("define('CUSTOM_USER_META_TABLE', 'wp_usermeta')", $config);
-            foreach (['MULTISITE', 'SUBDOMAIN_INSTALL', 'DOMAIN_CURRENT_SITE', 'BLOG_ID_CURRENT_SITE', 'SITE_ID_CURRENT_SITE', 'SUNRISE'] as $constant) {
+            foreach (['CUSTOM_USER_TABLE', 'CUSTOM_USER_META_TABLE', 'MULTISITE', 'SUBDOMAIN_INSTALL', 'DOMAIN_CURRENT_SITE', 'BLOG_ID_CURRENT_SITE', 'SITE_ID_CURRENT_SITE', 'SUNRISE'] as $constant) {
                 $this->assertStringNotContainsString($constant, $config);
             }
             $this->assertStringContainsString("define('DB_NAME', 'clone')", $config);
@@ -488,5 +530,24 @@ class MultisiteTargetTest extends MySQLDumpProducerTestBase
             'network_content_url'=>'https://network.test/wp-content',
             'uploads_url'=>'https://network.test/wp-content/uploads/sites/7',
         ], 'http://localhost:9000');
+    }
+
+    /** Creates the tables a selected-site dump for site 7 leaves before cleanup. */
+    private function create_selected_site_users(string $login): void
+    {
+        $this->pdo->exec("DROP TABLE IF EXISTS wp_users, wp_usermeta, wp_sitemeta, wp_7_options;
+            CREATE TABLE wp_users (ID bigint PRIMARY KEY, user_login varchar(60));
+            INSERT INTO wp_users (ID, user_login) VALUES (1, '{$login}');
+            CREATE TABLE wp_usermeta (umeta_id bigint AUTO_INCREMENT PRIMARY KEY, user_id bigint, meta_key varchar(255), meta_value longtext) AUTO_INCREMENT=40;
+            CREATE TABLE wp_sitemeta (meta_id bigint AUTO_INCREMENT PRIMARY KEY, site_id bigint, meta_key varchar(255), meta_value longtext);
+            CREATE TABLE wp_7_options (option_id bigint AUTO_INCREMENT PRIMARY KEY, option_name varchar(191) UNIQUE, option_value longtext, autoload varchar(20))");
+    }
+
+    /** @return string[] Target table names in byte order. */
+    private function table_names(): array
+    {
+        $names = $this->pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+        sort($names);
+        return $names;
     }
 }

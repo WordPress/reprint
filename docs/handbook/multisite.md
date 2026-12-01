@@ -56,7 +56,7 @@ Reprint does not delete the source site or change DNS.
 
 ## Supported layouts and databases
 
-Importing replaces destination tables that have the same names as the source tables, including the shared `users` and `usermeta` tables, and leaves other tables in place. It does not merge rows into existing tables. Pushing into a multisite network is not supported. The new site address must be an HTTP(S) origin without a path, query, or fragment.
+Importing replaces destination tables that have the same names as the source tables and leaves other tables in place. The network's `users` and `usermeta` tables become the site's own: for site 7 of a `wp_` network they arrive as `wp_7_users` and `wp_7_usermeta`, replacing tables with those names, so the new site needs no `CUSTOM_USER_TABLE` setting. It does not merge rows into existing tables. Pushing into a multisite network is not supported. The new site address must be an HTTP(S) origin without a path, query, or fragment.
 
 Legacy `blogs.dir` uploads, custom upload or content directories, shared custom source user tables, and symlinks in selected paths are rejected. Cache and database drop-ins are not copied. Unnumbered plugin tables can stop the export because Reprint cannot assume that their data belongs to the selected site.
 
