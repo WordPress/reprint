@@ -39,7 +39,7 @@ Configure the destination web server and database connection as described in [Mo
 | The site's options and supported network settings. | Unknown network settings and shared plugin configuration. |
 | Numbered site-local plugin tables, such as `network_7_wc_orders`. | Unnumbered plugin tables that may contain shared network data. |
 
-Post, attachment, and user IDs stay the same. The target keeps the selected site's table prefix; Reprint prepares the shared user-table configuration for single-site WordPress. Existing non-main-site media paths keep their `wp-content/uploads/sites/ID` layout, including for new uploads.
+Post, attachment, and user IDs stay the same. The target keeps the selected site's table prefix, and the users and user metadata tables move under it, so the copy is a plain single site. Existing non-main-site media paths keep their `wp-content/uploads/sites/ID` layout, including for new uploads.
 
 Network-active plugins become active on the copied site. Reprint itself stays inactive. Host plugins are downloaded by default; see [host-plugin selection](https://developer.wordpress.org/reprint/reference/file-transfers/) if the destination does not need them. Sessions and WordPress application passwords are not copied.
 
