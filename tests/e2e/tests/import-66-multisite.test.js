@@ -116,9 +116,9 @@ define('BLOG_ID_CURRENT_SITE', 1);
                 const [networks] = await imported.query('SELECT id FROM network_site');
                 assert.deepEqual(networks.map(row => Number(row.id)), [1]);
                 if (selectedId === 7) {
-                    const [users] = await imported.query('SELECT user_login FROM network_users ORDER BY user_login');
+                    const [users] = await imported.query('SELECT user_login FROM network_7_users ORDER BY user_login');
                     assert.deepEqual(users.map(row => row.user_login), ['chosen', 'commenter', 'empty-member', 'former-author', 'link-author']);
-                    const [metadata] = await imported.query('SELECT meta_key, meta_value FROM network_usermeta');
+                    const [metadata] = await imported.query('SELECT meta_key, meta_value FROM network_7_usermeta');
                     assert.ok(metadata.some(row => row.meta_key === 'network_7_capabilities' && row.meta_value.includes('editor')));
                     assert.ok(metadata.every(row => !['network_8_capabilities', 'network_capabilities', 'session_tokens', '_application_passwords', 'source_plugin_private'].includes(row.meta_key)));
                 }
@@ -179,8 +179,9 @@ define('BLOG_ID_CURRENT_SITE', 1);
             assert.equal(inspection.locale, selectedId === 7 ? 'pl_PL' : 'en_US');
             assert.equal(inspection.translation, selectedId === 7 ? 'Test języka migracji' : 'Migration language fixture');
             assert.equal(inspection.prefix, selected.prefix);
-            assert.equal(inspection.users_table, 'network_users');
-            assert.equal(inspection.usermeta_table, 'network_usermeta');
+            // The main site's prefix is the network prefix; site 7's users move under network_7_.
+            assert.equal(inspection.users_table, `${selected.prefix}users`);
+            assert.equal(inspection.usermeta_table, `${selected.prefix}usermeta`);
             assert.equal(inspection.is_admin, true);
             if (selectedId === 7) {
                 assert.deepEqual(inspection.chosen_roles, ['editor']);
@@ -188,10 +189,11 @@ define('BLOG_ID_CURRENT_SITE', 1);
             assert.equal(typeof inspection.created_user, 'number');
             const usersDatabase = await createMysqlConnection(target.database);
             try {
-                const [[created]] = await usersDatabase.query("SELECT ID FROM network_users WHERE user_login='target-only'");
+                const [[created]] = await usersDatabase.query(`SELECT ID FROM \`${selected.prefix}users\` WHERE user_login='target-only'`);
                 assert.equal(Number(created.ID), inspection.created_user);
                 const [tables] = await usersDatabase.query('SHOW TABLES');
-                assert.ok(!tables.some(row => Object.values(row)[0] === 'network_7_users'));
+                const userTables = tables.map(row => Object.values(row)[0]).filter(name => /^network_(7_)?users$/.test(name));
+                assert.deepEqual(userTables, [`${selected.prefix}users`]);
             } finally { await usersDatabase.end(); }
             assert.equal(inspection.network_plugin, true);
             assert.equal(inspection.mu_plugin, true);
@@ -279,7 +281,10 @@ define('BLOG_ID_CURRENT_SITE', 1);
             assert.equal(home.option_value, 'http://localhost:9147');
             const [tables] = await connection.query(`SHOW TABLES FROM \`${target.database}\``);
             const tableNames = tables.map(row => Object.values(row)[0]);
-            assert.ok(tableNames.includes('network_users'));
+            assert.ok(tableNames.includes('network_7_users'));
+            assert.ok(tableNames.includes('network_7_usermeta'));
+            assert.ok(!tableNames.includes('network_users'), 'Site 7 users move under its own table prefix');
+            assert.ok(!tableNames.includes('network_usermeta'), 'Site 7 user metadata moves under its own table prefix');
             assert.ok(tableNames.every(name => !name.startsWith('__reprint_db_pull_progress_')), 'The completed apply removes its position table');
         } finally {
             await connection.end();

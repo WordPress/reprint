@@ -403,7 +403,8 @@ describe.each([
             assert.equal(target.multisite, false);
             assert.equal(target.sqlite, engine === 'sqlite');
             assert.equal(target.prefix, `${prefix}7_`);
-            assert.equal(target.users_table, `${prefix}users`);
+            assert.equal(target.users_table, `${prefix}7_users`);
+            assert.ok(!target.tables.includes(`${prefix}users`));
             assert.ok(!target.tables.includes(`${prefix}8_posts`));
             assert.ok(!target.users.includes('sibling-member'));
             assert.ok(target.users.includes('shop-member'));
@@ -509,7 +510,7 @@ describe.each([
                     const prefix = version === 'mysql' ? 'network_' : 'wp_';
                     assert.deepEqual(queryMysqlOnSqlite(path, `SELECT blog_id FROM ${prefix}blogs`).map(row => Number(row.blog_id)), [7]);
                     assert.deepEqual(queryMysqlOnSqlite(path, `SELECT post_content FROM ${prefix}7_posts WHERE ID=100`), [{ post_content: 'Only site 7' }]);
-                    assert.ok(!queryMysqlOnSqlite(path, `SELECT user_login FROM ${prefix}users`).some(row => row.user_login === 'sibling-member'));
+                    assert.ok(!queryMysqlOnSqlite(path, `SELECT user_login FROM ${prefix}7_users`).some(row => row.user_login === 'sibling-member'));
                 } finally {
                     if (child && child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await finished; }
                     cleanupTempDir(directory);

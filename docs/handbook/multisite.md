@@ -39,7 +39,7 @@ Configure the destination web server and database connection as described in [Mo
 | The site's options and supported network settings. | Unknown network settings and shared plugin configuration. |
 | Numbered site-local plugin tables, such as `network_7_wc_orders`. | Unnumbered plugin tables that may contain shared network data. |
 
-Post, attachment, and user IDs stay the same. The target keeps the selected site's table prefix; Reprint prepares the shared user-table configuration for single-site WordPress. Existing non-main-site media paths keep their `wp-content/uploads/sites/ID` layout, including for new uploads.
+Post, attachment, and user IDs stay the same. The target keeps the selected site's table prefix, and the users and user metadata tables move under it, so the copy is a plain single site. Existing non-main-site media paths keep their `wp-content/uploads/sites/ID` layout, including for new uploads.
 
 Network-active plugins become active on the copied site. Reprint itself stays inactive. Host plugins are downloaded by default; see [host-plugin selection](https://developer.wordpress.org/reprint/reference/file-transfers/) if the destination does not need them. Sessions and WordPress application passwords are not copied.
 
@@ -56,7 +56,7 @@ Reprint does not delete the source site or change DNS.
 
 ## Supported layouts and databases
 
-Importing replaces destination tables that have the same names as the source tables, including the shared `users` and `usermeta` tables, and leaves other tables in place. It does not merge rows into existing tables. Pushing into a multisite network is not supported. The new site address must be an HTTP(S) origin without a path, query, or fragment.
+Importing replaces destination tables that have the same names as the source tables and leaves other tables in place. The network's `users` and `usermeta` tables become the site's own: for site 7 of a `wp_` network they arrive as `wp_7_users` and `wp_7_usermeta`, replacing tables with those names, so the new site needs no `CUSTOM_USER_TABLE` setting. It does not merge rows into existing tables. Pushing into a multisite network is not supported. The new site address must be an HTTP(S) origin without a path, query, or fragment.
 
 Legacy `blogs.dir` uploads, custom upload or content directories, shared custom source user tables, and symlinks in selected paths are rejected. Cache and database drop-ins are not copied. Unnumbered plugin tables can stop the export because Reprint cannot assume that their data belongs to the selected site.
 

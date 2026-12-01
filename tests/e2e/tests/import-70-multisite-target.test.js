@@ -108,8 +108,8 @@ describe('Pull a selected site into a fresh single site', () => {
         assert.equal(inspection.multisite, false);
         assert.equal(inspection.id, 1);
         assert.equal(inspection.prefix, 'network_7_');
-        assert.equal(inspection.users_table, 'network_users');
-        assert.equal(inspection.usermeta_table, 'network_usermeta');
+        assert.equal(inspection.users_table, 'network_7_users');
+        assert.equal(inspection.usermeta_table, 'network_7_usermeta');
         assert.equal(inspection.is_admin, true, 'The explicit grant must accept the database-matched login');
         assert.deepEqual(inspection.member_roles, ['subscriber']);
         assert.equal(inspection.network_plugin, true);
@@ -472,8 +472,8 @@ describe('Pull a selected site into a fresh single site', () => {
             assert.equal(rejected.exitCode, 1, rejected.stdout + rejected.stderr);
             assert.ok((rejected.stdout + rejected.stderr).includes('Injected activation write failure'));
             assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).active_resumable_command.current_stage, 'database-cleanup');
-            const [[partialGrant]] = await connection.query(`SELECT meta_value FROM \`${database}\`.network_usermeta m
-                JOIN \`${database}\`.network_users u ON m.user_id=u.ID WHERE u.user_login='shared' AND meta_key='network_7_capabilities'`);
+            const [[partialGrant]] = await connection.query(`SELECT meta_value FROM \`${database}\`.network_7_usermeta m
+                JOIN \`${database}\`.network_7_users u ON m.user_id=u.ID WHERE u.user_login='shared' AND meta_key='network_7_capabilities'`);
             assert.ok(partialGrant.meta_value.includes('s:13:"administrator";b:1;'), 'Earlier cleanup writes must have reached MySQL');
             const [activation] = await connection.query(`SELECT option_value FROM \`${database}\`.network_7_options WHERE option_name='active_plugins'`);
             assert.deepEqual(activation.map(row => row.option_value), ['a:1:{i:0;s:19:"a-local-fixture.php";}'],
@@ -487,15 +487,15 @@ describe('Pull a selected site into a fresh single site', () => {
             const [[merged]] = await connection.query(`SELECT option_value FROM \`${database}\`.network_7_options WHERE option_name='active_plugins'`);
             assert.equal(merged.option_value, 'a:2:{i:0;s:19:"network-fixture.php";i:1;s:19:"a-local-fixture.php";}',
                 'Resume must keep network-first order and remove the excluded cache plugin');
-            const [grants] = await connection.query(`SELECT meta_key, meta_value FROM \`${database}\`.network_usermeta m
-                JOIN \`${database}\`.network_users u ON m.user_id=u.ID WHERE u.user_login='shared'
+            const [grants] = await connection.query(`SELECT meta_key, meta_value FROM \`${database}\`.network_7_usermeta m
+                JOIN \`${database}\`.network_7_users u ON m.user_id=u.ID WHERE u.user_login='shared'
                 AND meta_key IN ('network_7_capabilities', 'network_7_user_level') ORDER BY meta_key`);
             assert.deepEqual(grants.map(row => [row.meta_key, row.meta_value]), [
                 ['network_7_capabilities', 'a:2:{s:6:"editor";b:1;s:13:"administrator";b:1;}'],
                 ['network_7_user_level', '10'],
             ], 'Repeated cleanup must preserve the existing role without adding duplicate grants');
-            const [[member]] = await connection.query(`SELECT meta_value FROM \`${database}\`.network_usermeta m
-                JOIN \`${database}\`.network_users u ON m.user_id=u.ID WHERE u.user_login='shop-member' AND meta_key='network_7_capabilities'`);
+            const [[member]] = await connection.query(`SELECT meta_value FROM \`${database}\`.network_7_usermeta m
+                JOIN \`${database}\`.network_7_users u ON m.user_id=u.ID WHERE u.user_login='shop-member' AND meta_key='network_7_capabilities'`);
             assert.equal(member.meta_value, 'a:1:{s:10:"subscriber";b:1;}');
             const [[post]] = await connection.query(`SELECT post_content FROM \`${database}\`.network_7_posts WHERE ID=100`);
             assert.equal(post.post_content, 'Only site 7');
@@ -507,6 +507,47 @@ describe('Pull a selected site into a fresh single site', () => {
                 process.kill(-clientProcess.child.pid, 'SIGKILL');
                 await clientProcess.finished;
             }
+            await connection.end();
+        }
+    }, 180000);
+
+    it('replaces site users from an earlier apply when the same target is applied again', async () => {
+        const directory = createTempDir('e2e-multisite-rerun');
+        directories.push(directory);
+        const database = 'e2e_multisite_rerun';
+        databases.push(database);
+        const url = `${fixture.sites[7].url}/?reprint-api`;
+        const dump = runImporter(url, directory, 'db-pull', { secret: getSiteSecret(site), autoResume: false });
+        assert.equal(dump.exitCode, 0, dump.stdout + dump.stderr);
+        const connection = await createMysqlConnection();
+        try {
+            await connection.query(`CREATE DATABASE \`${database}\``);
+            const first = runImporter(url, directory, 'db-apply', {
+                secret: getSiteSecret(site), autoResume: false, extraArgs: targetArgs(database),
+            });
+            assert.equal(first.exitCode, 0, first.stdout + first.stderr);
+            // A user added on the target after the first import is not in the next dump.
+            await connection.query(`INSERT INTO \`${database}\`.network_7_users (user_login, user_pass, user_nicename, user_email, user_registered, display_name)
+                VALUES ('target-only', '', 'target-only', 'target-only@example.test', NOW(), 'target-only')`);
+            // A later migration uses its own state directory against the same target.
+            const secondDirectory = createTempDir('e2e-multisite-rerun-second');
+            directories.push(secondDirectory);
+            const secondDump = runImporter(url, secondDirectory, 'db-pull', { secret: getSiteSecret(site), autoResume: false });
+            assert.equal(secondDump.exitCode, 0, secondDump.stdout + secondDump.stderr);
+            const second = runImporter(url, secondDirectory, 'db-apply', {
+                secret: getSiteSecret(site), autoResume: false, extraArgs: targetArgs(database),
+            });
+            assert.equal(second.exitCode, 0, second.stdout + second.stderr);
+            const [tables] = await connection.query(`SHOW TABLES FROM \`${database}\``);
+            const userTables = tables.map(row => Object.values(row)[0]).filter(name => /^network_(7_)?user(s|meta)$/.test(name)).sort();
+            assert.deepEqual(userTables, ['network_7_usermeta', 'network_7_users']);
+            const [users] = await connection.query(`SELECT user_login FROM \`${database}\`.network_7_users`);
+            const logins = users.map(row => row.user_login);
+            assert.ok(!logins.includes('target-only'), 'The second apply must replace the users from the first apply');
+            assert.ok(logins.includes('shared') && logins.includes('shop-member'), logins.join(', '));
+            const [[grant]] = await connection.query(`SELECT meta_value FROM \`${database}\`.network_7_usermeta m JOIN \`${database}\`.network_7_users u ON m.user_id=u.ID WHERE u.user_login='shared' AND m.meta_key='network_7_capabilities'`);
+            assert.ok(grant.meta_value.includes('s:13:"administrator";b:1;'));
+        } finally {
             await connection.end();
         }
     }, 180000);
@@ -580,7 +621,7 @@ describe('Pull a selected site into a fresh single site', () => {
                 assert.equal(Number(stopped.count), 0);
                 const [[activation]] = await connection.query(`SELECT option_value FROM \`${database}\`.network_7_options WHERE option_name='active_plugins'`);
                 assert.equal(activation.option_value, 'a:2:{i:0;s:19:"network-fixture.php";i:1;s:19:"a-local-fixture.php";}');
-                const [[grant]] = await connection.query(`SELECT meta_value FROM \`${database}\`.network_usermeta m JOIN \`${database}\`.network_users u ON m.user_id=u.ID WHERE u.user_login='shared' AND m.meta_key='network_7_capabilities'`);
+                const [[grant]] = await connection.query(`SELECT meta_value FROM \`${database}\`.network_7_usermeta m JOIN \`${database}\`.network_7_users u ON m.user_id=u.ID WHERE u.user_login='shared' AND m.meta_key='network_7_capabilities'`);
                 assert.ok(grant.meta_value.includes('s:13:"administrator";b:1;'));
                 const [tables] = await connection.query(`SHOW TABLES FROM \`${database}\``);
                 assert.ok(tables.every(row => !Object.values(row)[0].startsWith('__reprint_')));

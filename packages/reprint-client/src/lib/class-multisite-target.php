@@ -4,12 +4,13 @@ namespace Reprint\Importer;
 
 use InvalidArgumentException;
 use Reprint\Importer\Database\DatabaseConnection;
+use Reprint\Importer\Database\PdoDatabaseConnection;
 use WordPress\DataLiberation\URL\WPURL;
 
 // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- CLI errors, never HTML.
 // phpcs:disable WordPress.PHP.DevelopmentFunctions.error_log_var_export -- PHP literals written to wp-config.php, not diagnostic output.
 
-/** Turns the selected core records into a single site without renaming tables. */
+/** Turns the selected core records into a single site under the selected site's table prefix. */
 class MultisiteTarget {
 
     /**
@@ -113,9 +114,67 @@ class MultisiteTarget {
         $source = $this->source;
         $base_prefix = $source['base_prefix'];
         $site_prefix = self::get_site_table_prefix($base_prefix, $source['site_id']);
+        // A single site reads $table_prefix . 'users', so site 7's users move
+        // from network_users to network_7_users. The main site's prefix is
+        // already the network prefix. A network_users table can only come from
+        // this import: an earlier cleanup moved its own copy away. On a rerun
+        // into the same target, the earlier network_7_users is stale; replace
+        // it. After a completed move, a replayed cleanup finds no network_users
+        // and leaves the site's tables alone.
+        if ($site_prefix !== $base_prefix) {
+            $existing_tables = [];
+            $tables = $database->query('SHOW TABLES');
+            $table_name = $tables->fetchColumn();
+            while ($table_name !== false) {
+                $existing_tables[$table_name] = true;
+                $table_name = $tables->fetchColumn();
+            }
+            $tables->closeCursor();
+            $moves = [];
+            foreach (['users', 'usermeta'] as $suffix) {
+                if (isset($existing_tables[$base_prefix . $suffix])) {
+                    $moves[$base_prefix . $suffix] = $site_prefix . $suffix;
+                }
+            }
+            if ($moves !== []) {
+                if ($database->inTransaction()) {
+                    $database->commit();
+                }
+                if ($database instanceof PdoDatabaseConnection && $database->uses_sqlite()) {
+                    // The SQLite translator rejects RENAME TABLE and silently
+                    // ignores ALTER TABLE ... RENAME TO. Copy each table under
+                    // its new name instead. SQLite DDL is transactional, so a
+                    // stopped process leaves either both names or neither.
+                    $database->beginTransaction();
+                    foreach ($moves as $from => $to) {
+                        $database->exec("DROP TABLE IF EXISTS `{$to}`");
+                        $definition = (string) $database->query("SHOW CREATE TABLE `{$from}`")->fetchColumn(1);
+                        $source_name = "CREATE TABLE `{$from}`";
+                        if (strpos($definition, $source_name) !== 0) {
+                            throw new \RuntimeException("SHOW CREATE TABLE `{$from}` did not start with {$source_name}; received: " . substr($definition, 0, 100));
+                        }
+                        $database->exec("CREATE TABLE `{$to}`" . substr($definition, strlen($source_name)));
+                        $database->exec("INSERT INTO `{$to}` SELECT * FROM `{$from}`");
+                        $database->exec("DROP TABLE `{$from}`");
+                    }
+                    $database->commit();
+                } else {
+                    // MySQL commits the DROP before the RENAME runs. A process
+                    // stopped between them leaves network_users in place, so
+                    // the replayed cleanup renames it. One RENAME TABLE moves
+                    // both tables atomically.
+                    $database->exec('DROP TABLE IF EXISTS `' . implode('`, `', $moves) . '`');
+                    $renames = [];
+                    foreach ($moves as $from => $to) {
+                        $renames[] = "`{$from}` TO `{$to}`";
+                    }
+                    $database->exec('RENAME TABLE ' . implode(', ', $renames));
+                }
+            }
+        }
         if ($site_admin !== null) {
             $user = $database->query(
-                "SELECT ID FROM `{$base_prefix}users` WHERE user_login = ?",
+                "SELECT ID FROM `{$site_prefix}users` WHERE user_login = ?",
                 [$site_admin]
             )->fetch(\PDO::FETCH_ASSOC);
             if (!$user) {
@@ -124,7 +183,7 @@ class MultisiteTarget {
 
             // Capability keys already use the selected table prefix. Add the explicit
             // administrator grant without removing this user's roles or direct caps.
-            $row = $database->query("SELECT meta_value FROM `{$base_prefix}usermeta` WHERE user_id = ? AND meta_key = ?", [
+            $row = $database->query("SELECT meta_value FROM `{$site_prefix}usermeta` WHERE user_id = ? AND meta_key = ?", [
                 $user['ID'], $site_prefix . 'capabilities',
             ])->fetch(\PDO::FETCH_NUM);
             $capabilities = $row ? @unserialize($row[0], ['allowed_classes' => false]) : [];
@@ -134,11 +193,11 @@ class MultisiteTarget {
             $capabilities['administrator'] = true;
             foreach (['capabilities' => serialize($capabilities), 'user_level' => '10'] as $suffix => $value) {
                 $key = $site_prefix . $suffix;
-                $exists = $database->query("SELECT 1 FROM `{$base_prefix}usermeta` WHERE user_id = ? AND meta_key = ?", [$user['ID'], $key])->fetchColumn();
+                $exists = $database->query("SELECT 1 FROM `{$site_prefix}usermeta` WHERE user_id = ? AND meta_key = ?", [$user['ID'], $key])->fetchColumn();
                 if ($exists !== false) {
-                    $database->execute("UPDATE `{$base_prefix}usermeta` SET meta_value = ? WHERE user_id = ? AND meta_key = ?", [$value, $user['ID'], $key]);
+                    $database->execute("UPDATE `{$site_prefix}usermeta` SET meta_value = ? WHERE user_id = ? AND meta_key = ?", [$value, $user['ID'], $key]);
                 } else {
-                    $database->execute("INSERT INTO `{$base_prefix}usermeta` (user_id, meta_key, meta_value) VALUES (?, ?, ?)", [$user['ID'], $key, $value]);
+                    $database->execute("INSERT INTO `{$site_prefix}usermeta` (user_id, meta_key, meta_value) VALUES (?, ?, ?)", [$user['ID'], $key, $value]);
                 }
             }
         }
@@ -219,15 +278,11 @@ class MultisiteTarget {
             'DB_NAME' => $target['db'], 'DB_USER' => $target['user'] ?? '', 'DB_PASSWORD' => $target['pass'] ?? '',
             'DB_HOST' => ( $target['host'] ?? 'localhost' ) . ( ( $target['port'] ?? 3306 ) === 3306 ? '' : ':' . $target['port'] ),
             'DB_CHARSET' => 'utf8mb4', 'DB_COLLATE' => '',
-            // User tables use the source network prefix; keep their names while
-            // ordinary tables and capability keys use the selected site's prefix.
-            'CUSTOM_USER_TABLE' => $this->source['base_prefix'] . 'users',
-            'CUSTOM_USER_META_TABLE' => $this->source['base_prefix'] . 'usermeta',
         ];
         foreach (['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT'] as $name) {
             $constants[$name] = bin2hex(random_bytes(32));
         }
-        $php = "<?php\n// One selected site, retaining its original table names.\n";
+        $php = "<?php\n// One selected site, under its source table prefix.\n";
         foreach ($constants as $name => $value) {
             $php .= "if (!defined(" . var_export($name, true) . ")) { define(" . var_export($name, true) . ", " . var_export($value, true) . "); }\n";
         }
