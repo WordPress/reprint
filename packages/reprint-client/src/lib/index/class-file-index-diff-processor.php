@@ -712,17 +712,6 @@ final class FileIndexDiffProcessor
     }
 
     /**
-     * Reads and decodes one entry, or returns null at EOF or for an absent index.
-     *
-     * The file handle advances when a line is read, but the public cursor does
-     * does not advance until `next_path()` moves past the current path.
-     *
-     * @param resource|null $index_handle      Open index or null for an empty index.
-     * @param callable      $decode_index_line Decoder for this index.
-     * @phpstan-param callable(string):IndexEntry $decode_index_line
-     * @phpstan-return IndexEntry|null
-     */
-    /**
      * Refuses an index whose paths do not strictly ascend.
      *
      * The single-pass merge reads an out-of-order entry as a path missing
@@ -746,6 +735,17 @@ final class FileIndexDiffProcessor
         }
     }
 
+    /**
+     * Reads and decodes one entry, or returns null at EOF or for an absent index.
+     *
+     * The file handle advances when a line is read, but the public cursor does
+     * does not advance until `next_path()` moves past the current path.
+     *
+     * @param resource|null $index_handle      Open index or null for an empty index.
+     * @param callable      $decode_index_line Decoder for this index.
+     * @phpstan-param callable(string):IndexEntry $decode_index_line
+     * @phpstan-return IndexEntry|null
+     */
     private function read_next_index_entry(
         $index_handle,
         callable $decode_index_line
