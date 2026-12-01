@@ -529,7 +529,12 @@ describe('Pull a selected site into a fresh single site', () => {
             // A user added on the target after the first import is not in the next dump.
             await connection.query(`INSERT INTO \`${database}\`.network_7_users (user_login, user_pass, user_nicename, user_email, user_registered, display_name)
                 VALUES ('target-only', '', 'target-only', 'target-only@example.test', NOW(), 'target-only')`);
-            const second = runImporter(url, directory, 'db-apply', {
+            // A later migration uses its own state directory against the same target.
+            const secondDirectory = createTempDir('e2e-multisite-rerun-second');
+            directories.push(secondDirectory);
+            const secondDump = runImporter(url, secondDirectory, 'db-pull', { secret: getSiteSecret(site), autoResume: false });
+            assert.equal(secondDump.exitCode, 0, secondDump.stdout + secondDump.stderr);
+            const second = runImporter(url, secondDirectory, 'db-apply', {
                 secret: getSiteSecret(site), autoResume: false, extraArgs: targetArgs(database),
             });
             assert.equal(second.exitCode, 0, second.stdout + second.stderr);
