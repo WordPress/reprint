@@ -675,12 +675,7 @@ class PullIndexJournal
      * input would leave the remote index unsorted. The next pull would then
      * read the misplaced entries as deletions.
      *
-     * Each copied record carries its WAL position in `wal_sequence`. The sort
-     * key ends with that position, so updates to one path keep their WAL
-     * order. The merge reads them as consecutive updates for one path and
-     * applies the last.
-     *
-     * @return string Path of the sorted copy.
+     * @return string Path of the sorted copy, with the last update per path.
      * @throws RuntimeException When the WAL or the copy cannot be accessed.
      */
     private function write_sorted_remote_index_updates(): string
@@ -691,7 +686,6 @@ class PullIndexJournal
         if (!$pull_index_wal_file_handle || !$remote_index_updates_handle) {
             throw new RuntimeException("Failed to prepare the remote index updates.");
         }
-        $wal_sequence = 0;
         while (($remote_index_update = $this->read_raw_remote_index_update($pull_index_wal_file_handle)) !== null) {
             $remote_index_update_record = $remote_index_update["delete"]
                 ? ["op" => "-"]
@@ -702,7 +696,6 @@ class PullIndexJournal
                     "remote_path_type" => $remote_index_update["type"],
                 ];
             $remote_index_update_record["remote_absolute_path_b64"] = base64_encode($remote_index_update["path"]);
-            $remote_index_update_record["wal_sequence"] = $wal_sequence++;
             fwrite(
                 $remote_index_updates_handle,
                 Utils::json_encode_or_throw($remote_index_update_record) . "\n"
@@ -710,20 +703,7 @@ class PullIndexJournal
         }
         fclose($pull_index_wal_file_handle);
         fclose($remote_index_updates_handle);
-
-        $remote_index_updates_sorter = new \ExternalMergeSort(
-            // A NUL byte cannot occur in a path and sorts before every other
-            // byte, so a path sorts before the paths it prefixes, as strcmp() orders them.
-            static function (string $remote_index_update_line): string {
-                $remote_index_update_record = json_decode($remote_index_update_line, true);
-                return base64_decode($remote_index_update_record["remote_absolute_path_b64"], true)
-                    . "\0" . sprintf("%020d", $remote_index_update_record["wal_sequence"]);
-            },
-            32 * 1024 * 1024,
-            false,
-            dirname($remote_index_updates_path),
-        );
-        $remote_index_updates_sorter->sort($remote_index_updates_path);
+        sort_index_updates_keeping_last($remote_index_updates_path, "remote_absolute_path_b64");
         return $remote_index_updates_path;
     }
 
