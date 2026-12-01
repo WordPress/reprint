@@ -75,23 +75,37 @@ function sort_index_file(string $path): bool
     // Pure-PHP fallback: external merge sort. Splits the file into
     // memory-sized chunks, sorts each in memory, then streams a k-way merge.
     // Handles files of any size without exec().
-    $memory_limit_raw = ini_get('memory_limit');
-    $memory_limit = ($memory_limit_raw === '-1' || $memory_limit_raw === '' || $memory_limit_raw === '0')
-        ? 0
-        : Utils::parse_size($memory_limit_raw);
-    $memory_used = memory_get_usage(true);
-    $available_memory = $memory_limit > 0
-        ? (int) (($memory_limit - $memory_used) * 0.6)
-        : 256 * 1024 * 1024;
-
     $sorter = new \ExternalMergeSort(
         $parse_index_path,
-        max(1024, (int) ($available_memory * 0.8)),
+        external_merge_sort_chunk_budget(),
         true,
         dirname($path),
     );
     $sorter->sort($path);
     return true;
+}
+
+/**
+ * Returns how many bytes of lines one ExternalMergeSort chunk may hold.
+ *
+ * The chunk may use 80% of 60% of the memory left under memory_limit, or of
+ * 256 MiB without a limit. ExternalMergeSort counts only line bytes, while
+ * PHP needs about four times as much for each line, its sort key, and the
+ * array that holds them: three times for long paths, four for short ones.
+ *
+ * @return int Line bytes per chunk, at least 1 KiB.
+ */
+function external_merge_sort_chunk_budget(): int
+{
+    $memory_limit_raw = ini_get('memory_limit');
+    $memory_limit = ($memory_limit_raw === '-1' || $memory_limit_raw === '' || $memory_limit_raw === '0')
+        ? 0
+        : Utils::parse_size($memory_limit_raw);
+    $available_memory = $memory_limit > 0
+        ? (int) (($memory_limit - memory_get_usage(true)) * 0.6)
+        : 256 * 1024 * 1024;
+    $php_memory_per_line_byte = 4;
+    return max(1024, (int) ($available_memory * 0.8 / $php_memory_per_line_byte));
 }
 
 /**
@@ -194,4 +208,71 @@ function try_exec_sort_index_file(
         throw new RuntimeException('Failed to replace sorted index file');
     }
     return true;
+}
+
+/**
+ * Sort a JSONL file of index updates by path, keeping the last update for
+ * each path.
+ *
+ * The pull index WAL lists updates in completion order, while the index
+ * merges walk both inputs in path order. Updates to one path keep their WAL
+ * order through the sort, so the surviving line is the one written last.
+ *
+ * @param string $path       The JSONL update file to sort in place.
+ * @param string $path_field Name of the field which holds the base64 path.
+ */
+function sort_index_updates_keeping_last(string $path, string $path_field): void
+{
+    $keyed = $path . '.keyed';
+    $input = fopen($path, 'r');
+    $output = fopen($keyed, 'w');
+    if (!$input || !$output) {
+        throw new RuntimeException("Failed to prepare the index updates in {$path} for sorting.");
+    }
+    $sequence = 0;
+    while (($line = fgets($input)) !== false) {
+        $line = rtrim($line, "\r\n");
+        if ($line === '') {
+            continue;
+        }
+        $update_path = base64_decode((string) (json_decode($line, true)[$path_field] ?? ''), true);
+        if (!is_string($update_path) || $update_path === '') {
+            throw new RuntimeException("Invalid index update path in {$path}.");
+        }
+        // A space sorts before every hex digit, so a path sorts before the
+        // paths it prefixes, matching strcmp() on the raw path bytes.
+        fwrite($output, bin2hex($update_path) . ' ' . sprintf('%020d', $sequence++) . "\t" . $line . "\n");
+    }
+    fclose($input);
+    fclose($output);
+
+    $sorter = new \ExternalMergeSort(
+        static fn(string $line): string => substr($line, 0, (int) strpos($line, "\t")),
+        external_merge_sort_chunk_budget(),
+        false,
+        dirname($path),
+    );
+    $sorter->sort($keyed);
+
+    $input = fopen($keyed, 'r');
+    $output = fopen($path, 'w');
+    if (!$input || !$output) {
+        throw new RuntimeException("Failed to write the sorted index updates to {$path}.");
+    }
+    $pending_path_key = null;
+    $pending_line = null;
+    while (($line = fgets($input)) !== false) {
+        $path_key = substr($line, 0, (int) strpos($line, ' '));
+        if ($pending_line !== null && $path_key !== $pending_path_key) {
+            fwrite($output, $pending_line);
+        }
+        $pending_path_key = $path_key;
+        $pending_line = substr($line, (int) strpos($line, "\t") + 1);
+    }
+    if ($pending_line !== null) {
+        fwrite($output, $pending_line);
+    }
+    fclose($input);
+    fclose($output);
+    @unlink($keyed);
 }

@@ -121,6 +121,46 @@ final class PullLinkBeforeTargetTest extends TestCase
     }
 
     /**
+     * WP Cloud's wpcomsh link targets a `latest` link to a version directory.
+     * Windows creates both after the fetch: `latest` in the first pass, and
+     * wpcomsh, which sorts first, in the second. The merge must still write a
+     * sorted remote index, or the next pull reads the misplaced link as a
+     * deletion. Elsewhere both links are recorded in path order.
+     */
+    public function testLinksCreatedAfterTheFetchKeepTheRemoteIndexSorted(): void
+    {
+        // A real fetch sends parts in path order.
+        $client = $this->receive([
+            ['headers' => ['X-Chunk-Type' => 'symlink', 'X-Symlink-Path' => base64_encode('/srv/htdocs/wp-content/mu-plugins/wpcomsh'),
+                'X-Symlink-Target' => base64_encode('../../../wordpress/plugins/wpcomsh/latest'), 'X-Symlink-Ctime' => '7']],
+            ['headers' => ['X-Chunk-Type' => 'symlink', 'X-Symlink-Path' => base64_encode('/srv/wordpress/plugins/wpcomsh/latest'),
+                'X-Symlink-Target' => base64_encode('v2.0'), 'X-Symlink-Ctime' => '7']],
+            ['headers' => ['X-Chunk-Type' => 'file', 'X-File-Path' => base64_encode('/srv/wordpress/plugins/wpcomsh/v2.0/wpcomsh.php'),
+                'X-First-Chunk' => '1', 'X-Last-Chunk' => '1', 'X-File-Size' => '7', 'X-File-Ctime' => '7'], 'body' => 'wpcomsh'],
+        ]);
+
+        ( new \ReflectionMethod($client, 'create_deferred_symlinks') )->invoke($client);
+        $pull_index_journal = ( new \ReflectionProperty($client, 'pull_index_journal') )->getValue($client);
+        $pull_index_journal->apply_pending_records('unix');
+
+        $remote_index_paths = array_map(
+            static fn(string $line): string => base64_decode(json_decode($line, true)['path'], true),
+            file($this->root . '/state/remotes/' . md5(rtrim($this->url, '?&')) . '/pull/remote-index.jsonl', FILE_IGNORE_NEW_LINES)
+        );
+        $this->assertSame(
+            [
+                '/srv/htdocs/wp-content/mu-plugins/wpcomsh',
+                '/srv/wordpress/plugins/wpcomsh/latest',
+                '/srv/wordpress/plugins/wpcomsh/v2.0/wpcomsh.php',
+            ],
+            $remote_index_paths
+        );
+
+        unset($client, $pull_index_journal);
+        gc_collect_cycles();
+    }
+
+    /**
      * A Unix source's absolute target outside the pull must not become a
      * link or copy. Windows reads /outside/secret.txt from the root of the
      * local drive, which is outside the filesystem root too.
