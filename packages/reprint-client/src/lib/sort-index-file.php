@@ -75,23 +75,37 @@ function sort_index_file(string $path): bool
     // Pure-PHP fallback: external merge sort. Splits the file into
     // memory-sized chunks, sorts each in memory, then streams a k-way merge.
     // Handles files of any size without exec().
-    $memory_limit_raw = ini_get('memory_limit');
-    $memory_limit = ($memory_limit_raw === '-1' || $memory_limit_raw === '' || $memory_limit_raw === '0')
-        ? 0
-        : Utils::parse_size($memory_limit_raw);
-    $memory_used = memory_get_usage(true);
-    $available_memory = $memory_limit > 0
-        ? (int) (($memory_limit - $memory_used) * 0.6)
-        : 256 * 1024 * 1024;
-
     $sorter = new \ExternalMergeSort(
         $parse_index_path,
-        max(1024, (int) ($available_memory * 0.8)),
+        external_merge_sort_chunk_budget(),
         true,
         dirname($path),
     );
     $sorter->sort($path);
     return true;
+}
+
+/**
+ * Returns how many bytes of lines one ExternalMergeSort chunk may hold.
+ *
+ * The chunk may use 80% of 60% of the memory left under memory_limit, or of
+ * 256 MiB without a limit. ExternalMergeSort counts only line bytes, while
+ * PHP needs about four times as much for each line, its sort key, and the
+ * array that holds them: three times for long paths, four for short ones.
+ *
+ * @return int Line bytes per chunk, at least 1 KiB.
+ */
+function external_merge_sort_chunk_budget(): int
+{
+    $memory_limit_raw = ini_get('memory_limit');
+    $memory_limit = ($memory_limit_raw === '-1' || $memory_limit_raw === '' || $memory_limit_raw === '0')
+        ? 0
+        : Utils::parse_size($memory_limit_raw);
+    $available_memory = $memory_limit > 0
+        ? (int) (($memory_limit - memory_get_usage(true)) * 0.6)
+        : 256 * 1024 * 1024;
+    $php_memory_per_line_byte = 4;
+    return max(1024, (int) ($available_memory * 0.8 / $php_memory_per_line_byte));
 }
 
 /**
@@ -234,7 +248,7 @@ function sort_index_updates_keeping_last(string $path, string $path_field): void
 
     $sorter = new \ExternalMergeSort(
         static fn(string $line): string => substr($line, 0, (int) strpos($line, "\t")),
-        32 * 1024 * 1024,
+        external_merge_sort_chunk_budget(),
         false,
         dirname($path),
     );

@@ -491,7 +491,11 @@ class PullIndexJournal
             "INDEX MERGE START | merging pull index WAL into {$this->remote_index_path}",
         );
 
-        $remote_index_updates_path = $this->write_sorted_remote_index_updates();
+        // Links created after the fetch can leave the WAL out of path order.
+        // Only then does the merge need a sorted copy.
+        $remote_index_updates_path = $this->wal_remote_updates_ascend()
+            ? $this->pull_index_wal_path
+            : $this->write_sorted_remote_index_updates();
         $remote_index_reader = new RemoteIndexReader($this->remote_index_path, $remote_path_format);
         $remote_index_reader->open();
         $pull_index_wal_file_handle = fopen($remote_index_updates_path, "r");
@@ -587,7 +591,9 @@ class PullIndexJournal
         $remote_index_reader->close();
         fclose($pull_index_wal_file_handle);
         fclose($remote_index_replacement_file_handle);
-        @unlink($remote_index_updates_path);
+        if ($remote_index_updates_path !== $this->pull_index_wal_path) {
+            @unlink($remote_index_updates_path);
+        }
 
         if (!rename($remote_index_replacement_file, $this->remote_index_path)) {
             throw new RuntimeException("Failed to replace the remote index file.");
@@ -664,6 +670,33 @@ class PullIndexJournal
         ($this->log_audit_message)(
             "FILE TRUNCATE | {$this->pull_index_wal_path} | pull index WAL batch applied"
         );
+    }
+
+    /**
+     * Checks whether the WAL's remote index updates follow path order.
+     *
+     * Repeated updates to one path may follow each other; the merge applies
+     * the last of them.
+     *
+     * @return bool True when no remote path sorts before the one preceding it.
+     * @throws RuntimeException When the WAL cannot be read.
+     */
+    private function wal_remote_updates_ascend(): bool
+    {
+        $pull_index_wal_file_handle = fopen($this->pull_index_wal_path, "r");
+        if (!$pull_index_wal_file_handle) {
+            throw new RuntimeException("Failed to read the pull index WAL.");
+        }
+        $preceding_remote_path = null;
+        while (($remote_index_update = $this->read_raw_remote_index_update($pull_index_wal_file_handle)) !== null) {
+            if ($preceding_remote_path !== null && strcmp($preceding_remote_path, $remote_index_update["path"]) > 0) {
+                fclose($pull_index_wal_file_handle);
+                return false;
+            }
+            $preceding_remote_path = $remote_index_update["path"];
+        }
+        fclose($pull_index_wal_file_handle);
+        return true;
     }
 
     /**
