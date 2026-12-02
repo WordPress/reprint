@@ -75,6 +75,8 @@ class SqliteSqlGroupImporterTest extends TestCase
             "UPDATE `import_probe` SET `attempts` = `attempts` + 1 WHERE `id` = 1;\n",
             100
         );
+        // db-pull saves the dump header here. A resumed apply needs it.
+        file_put_contents($this->tempDir . '/db-session-setup.sql', "SET AUTOCOMMIT=0;\n");
         $this->writeGroups([
             [
                 'sql' => $updates,
@@ -175,6 +177,63 @@ class SqliteSqlGroupImporterTest extends TestCase
             "WHERE type = 'table' AND name LIKE '__reprint_db_pull_progress_%'"
         )->fetchColumn();
         $this->assertSame(0, (int) $positionTables);
+    }
+
+    public function testRestoresTheDumpSqlModeBeforeResumingSql(): void
+    {
+        $sessionSetup = "SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='ONLY_FULL_GROUP_BY,ERROR_FOR_DIVISION_BY_ZERO';\n";
+        file_put_contents($this->tempDir . '/db-session-setup.sql', $sessionSetup);
+        $this->openDatabase()->exec(
+            'CREATE TABLE `zero_dates` (`id` bigint NOT NULL, `created` datetime NOT NULL, PRIMARY KEY (`id`))'
+        );
+        $this->writeGroups([
+            [
+                'sql' => $sessionSetup .
+                    "UPDATE `import_probe` SET `attempts` = 1 WHERE `id` = 1;\n",
+                'cursor' => ['current_table' => 'import_probe'],
+            ],
+            [
+                'sql' => "INSERT INTO `zero_dates` (`id`, `created`) VALUES (1, '0000-00-00 00:00:00');\n",
+                'cursor' => ['current_table' => null],
+            ],
+        ]);
+
+        $firstApply = new class(
+            $this->remoteUrl,
+            $this->tempDir,
+            $this->tempDir . '/fs-root'
+        ) extends \ImportClient {
+            public function save_state(): void
+            {
+                if ($this->get_state()->apply->statements_executed > 0) {
+                    throw new \RuntimeException('Stop after the first committed SQL group.');
+                }
+                parent::save_state();
+            }
+        };
+
+        try {
+            $this->runApply($firstApply);
+            $this->fail('The first db-apply should stop after its first SQL group.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('Stop after the first committed SQL group.', $error->getMessage());
+        }
+        unset($firstApply, $error);
+        gc_collect_cycles();
+        $this->assertSame(1, $this->readProbe()['attempts']);
+
+        // The resumed process seeks past the dump header, so only
+        // db-session-setup.sql can relax the driver's default strict SQL mode.
+        $this->runApply(new \ImportClient(
+            $this->remoteUrl,
+            $this->tempDir,
+            $this->tempDir . '/fs-root'
+        ));
+
+        $created = $this->openDatabase()
+            ->query('SELECT `created` FROM `zero_dates` WHERE `id` = 1')
+            ->fetchColumn();
+        $this->assertSame('0000-00-00 00:00:00', $created);
     }
 
     public function testRefusesATamperedUnfinishedStageBeforeExecutingSql(): void

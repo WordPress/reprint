@@ -8521,7 +8521,9 @@ class ImportClient
             $this->get_state()->apply->statements_executed = $statements_executed;
             $this->save_state();
 
-            if ($byte_offset > 0 && $target_engine === 'mysql') {
+            // Seeking past the dump header skips its SQL mode and checks, which
+            // both MySQL and the SQLite driver keep per connection.
+            if ($byte_offset > 0) {
                 $session_setup_sql = @file_get_contents($session_setup_file);
                 if ($session_setup_sql === false || trim($session_setup_sql) === "") {
                     throw new RuntimeException(
@@ -8529,9 +8531,15 @@ class ImportClient
                         "Run db-pull again to create a complete dump.",
                     );
                 }
-                $connection->exec($session_setup_sql);
+                // The SQLite driver runs one statement per call.
+                $query_stream = new \WP_MySQL_FastQueryStream();
+                $query_stream->append_sql($session_setup_sql);
+                $query_stream->mark_input_complete();
+                while ($query_stream->next_query()) {
+                    $connection->exec($query_stream->get_query());
+                }
                 $this->audit_log(
-                    "DB-APPLY | ran saved MySQL session setup after reconnect",
+                    "DB-APPLY | ran saved session setup after reconnect",
                     true,
                 );
             }
