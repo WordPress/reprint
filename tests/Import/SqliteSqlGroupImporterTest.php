@@ -181,7 +181,7 @@ class SqliteSqlGroupImporterTest extends TestCase
 
     public function testRestoresTheDumpSqlModeBeforeResumingSql(): void
     {
-        $sessionSetup = "SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='ONLY_FULL_GROUP_BY,ERROR_FOR_DIVISION_BY_ZERO';\n";
+        $sessionSetup = \WordPress\Reprint\Server\MySQLDumpProducer::get_session_setup_sql();
         file_put_contents($this->tempDir . '/db-session-setup.sql', $sessionSetup);
         $this->openDatabase()->exec(
             'CREATE TABLE `zero_dates` (`id` bigint NOT NULL, `created` datetime NOT NULL, PRIMARY KEY (`id`))'
@@ -221,6 +221,15 @@ class SqliteSqlGroupImporterTest extends TestCase
         unset($firstApply, $error);
         gc_collect_cycles();
         $this->assertSame(1, $this->readProbe()['attempts']);
+        // A resume from offset 0 would rerun the header in db.sql and pass
+        // without reading db-session-setup.sql.
+        $sqlite = new \PDO('sqlite:' . $this->sqlitePath);
+        $position = $sqlite->query(
+            "SELECT `file_byte_offset` " .
+            "FROM `__reprint_db_pull_progress_49acb118-a97a-45c7-814d-8e670db7f6b4`"
+        )->fetch(\PDO::FETCH_ASSOC);
+        $this->assertGreaterThan(0, (int) $position['file_byte_offset']);
+        unset($sqlite);
 
         // The resumed process seeks past the dump header, so only
         // db-session-setup.sql can relax the driver's default strict SQL mode.
