@@ -420,7 +420,7 @@ class DatabaseUrlRewriteCommandTest extends TestCase {
     public function testSqliteMetadataUsesPublicMysqlQueries(): void
     {
         $dsn = "mysql-on-sqlite:path={$this->database_path};dbname=wp_test";
-        $driver = new \WP_PDO_MySQL_On_SQLite($dsn, null, null, [
+        $driver = new \WP_MySQL_On_SQLite($dsn, null, null, [
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
             \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
         ]);
@@ -669,7 +669,7 @@ class DatabaseUrlRewriteCommandTest extends TestCase {
     private function open_mysql_on_sqlite_database(): \Reprint\Importer\Database\DatabaseConnection
     {
         $dsn = "mysql-on-sqlite:path={$this->database_path};dbname=wp_test";
-        $database = new \WP_PDO_MySQL_On_SQLite($dsn, null, null, [
+        $database = new \WP_MySQL_On_SQLite($dsn, null, null, [
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
             \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
         ]);

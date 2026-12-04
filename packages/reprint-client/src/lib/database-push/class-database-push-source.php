@@ -68,7 +68,7 @@ class DatabasePushSource {
      * @param list<string> $extra_tables Explicit extra tables to include at discovery.
      */
     public function __construct($database, string $table_prefix, array $url_mapping, string $push_session_id, ?array $cursor = null, ?array $tables = null, array $extra_tables = []) {
-        $this->sqlite_source = $database instanceof WP_PDO_MySQL_On_SQLite;
+        $this->sqlite_source = $database instanceof WP_MySQL_On_SQLite;
         $this->database = $database;
         if (!$this->sqlite_source) {
             // TIMESTAMP text must use the target's UTC session. The escaped
@@ -83,7 +83,7 @@ class DatabasePushSource {
             // SHOW TABLE STATUS is also the discovery query used by pull's reader
             // and is implemented by the SQLite integration's MySQL interface.
             $this->tables = [];
-            $quoting_database = $database instanceof WP_PDO_MySQL_On_SQLite ? $database->get_connection()->get_pdo() : $database;
+            $quoting_database = $database instanceof WP_MySQL_On_SQLite ? $database->get_connection()->get_pdo() : $database;
             $table_status = $database->query('SHOW TABLE STATUS LIKE ' . $quoting_database->quote(addcslashes($table_prefix, '_%\\') . '%'));
             // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition -- Read only the bounded selected table metadata.
             while (( $status = $table_status->fetch(PdoConstants::fetch_assoc()) ) !== false) {
@@ -253,8 +253,7 @@ class DatabasePushSource {
 
     public function close(): void {
         if ($this->rows !== null) {
-            // The shared reader drains and releases its bounded result. This
-            // also supports the SQLite proxy, which has no closeCursor().
+            // The shared reader drains and releases its bounded result.
             $this->rows->close();
             $this->rows = null;
         }

@@ -11,7 +11,7 @@ require_once __DIR__ . '/../../packages/reprint-client/bin/reprint-client';
 
 final class MultisiteSqliteSelectionTest extends TestCase {
     private string $directory;
-    private WP_PDO_MySQL_On_SQLite $database;
+    private WP_MySQL_On_SQLite $database;
 
     protected function setUp(): void
     {
@@ -62,7 +62,7 @@ final class MultisiteSqliteSelectionTest extends TestCase {
             unset($producer, $connection);
             $this->assertLessThan(150, ++$steps);
         } while ($more);
-        $target = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=target');
+        $target = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=target');
         $target->get_connection()->get_pdo()->sqliteCreateFunction('FROM_BASE64', 'base64_decode');
         require_once __DIR__ . '/../../packages/reprint-client/src/lib/mysql-query-stream/load.php';
         $client = new ImportClient('https://source.test/?reprint-api', $this->directory, $this->directory);
@@ -150,7 +150,7 @@ final class MultisiteSqliteSelectionTest extends TestCase {
             . 'require ' . var_export(__DIR__ . '/../../packages/reprint-server/src/class-sqlite-driver-pdo.php', true) . ';'
             . 'require ' . var_export(__DIR__ . '/../../packages/reprint-server/src/class-pdo-constants.php', true) . ';'
             . 'require ' . var_export(__DIR__ . '/../../lib/sqlite-database-integration/packages/mysql-on-sqlite/src/load.php', true) . ';'
-            . '$pdo = new WP_PDO_MySQL_On_SQLite(' . var_export('mysql-on-sqlite:path=' . $this->directory . '/source.sqlite;dbname=network', true) . ');'
+            . '$pdo = new WP_MySQL_On_SQLite(' . var_export('mysql-on-sqlite:path=' . $this->directory . '/source.sqlite;dbname=network', true) . ');'
             . '$selection = new WordPress\\Reprint\\Server\\MultisiteDatabaseSelection("wp_", 7, 1);'
             . '$selection->open_user_set(new WordPress\\Reprint\\Server\\SqliteDriverPDO($pdo, $pdo->get_connection()->get_pdo()), null);'
             . '$selection->collect_user_references("wp_7_posts", "SELECT ID, post_author FROM wp_7_posts ORDER BY ID LIMIT 2");'
@@ -171,12 +171,12 @@ final class MultisiteSqliteSelectionTest extends TestCase {
         $resumed->close();
     }
 
-    private function open_database(): WP_PDO_MySQL_On_SQLite
+    private function open_database(): WP_MySQL_On_SQLite
     {
-        return new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=' . $this->directory . '/source.sqlite;dbname=network', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        return new WP_MySQL_On_SQLite('mysql-on-sqlite:path=' . $this->directory . '/source.sqlite;dbname=network', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     }
 
-    private function adapter(WP_PDO_MySQL_On_SQLite $database): SqliteDriverPDO
+    private function adapter(WP_MySQL_On_SQLite $database): SqliteDriverPDO
     {
         return new SqliteDriverPDO($database, $database->get_connection()->get_pdo());
     }

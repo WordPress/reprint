@@ -50,7 +50,7 @@ final class ExportLibraryLoadTest extends TestCase {
                 . ( $configured ? '$configured_root = true;' : '$configured_root = false;' )
                 . <<<'PHP'
             define('SQLITE_DB_DROPIN_VERSION', 'test');
-            $database = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
+            $database = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
             $database->exec('CREATE TABLE wp_options (option_id bigint PRIMARY KEY, option_name varchar(191), option_value longtext)');
             $GLOBALS['@pdo'] = $database->get_connection()->get_pdo();
             $GLOBALS['wpdb'] = (object) ['dbh' => $database, 'prefix' => 'wp_'];

@@ -1555,7 +1555,7 @@ class DatabaseRowsReader {
         $data_type = strtoupper($data_type);
         if ($data_type === "SET") {
             // Both SQLite adapters store labels, without a MySQL SET bitmask.
-            return $this->set_value_format === "unsigned" && !$this->db instanceof SqliteDriverPDO && !$this->db instanceof \WP_PDO_MySQL_On_SQLite;
+            return $this->set_value_format === "unsigned" && !$this->db instanceof SqliteDriverPDO && !$this->db instanceof \WP_MySQL_On_SQLite;
         }
         foreach (["TINYINT", "SMALLINT", "MEDIUMINT", "INTEGER", "INT", "BIGINT", "DECIMAL", "NUMERIC", "FLOAT", "DOUBLE", "REAL", "BIT", "YEAR"] as $type) {
             if (strpos($data_type, $type) === 0) {

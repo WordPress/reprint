@@ -1,15 +1,11 @@
 #!/usr/bin/env node
 import { createNodeFsMountHandler, loadNodeRuntime } from '@php-wasm/node';
 import { PHP } from '@php-wasm/universal';
-import { execFileSync, spawn } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 
 const DEFAULT_PHP_VERSION = '8.3';
-const MYSQL_PARSER_EXTENSION = createRequire(import.meta.url)('./wp-mysql-parser-extension.json');
 
 function envRecord() {
     return Object.fromEntries(
@@ -111,23 +107,8 @@ function collectMounts(args) {
 async function main() {
     const argv = process.argv.slice(2);
     const phpVersion = process.env.PLAYGROUND_PHP_VERSION || DEFAULT_PHP_VERSION;
-    const extensions = ['intl'];
-    if (process.env.WP_MYSQL_PARSER_EXTENSION === '1') {
-        const artifact = MYSQL_PARSER_EXTENSION.artifacts[phpVersion];
-        if (!artifact) {
-            throw new Error(`No recorded wp_mysql_parser extension for PHP ${phpVersion}.`);
-        }
-        // Every importer command starts another runner. Reuse only verified
-        // bytes instead of making each command depend on another download.
-        const extensionPath = join(tmpdir(), `reprint-wp-mysql-parser-${artifact.sha256}.so`);
-        execFileSync('bash', [fileURLToPath(new URL('../../../bin/download-verified.sh', import.meta.url)),
-            artifact.url, artifact.sha256, extensionPath]);
-        const bytes = new Uint8Array(readFileSync(extensionPath));
-        extensions.push({ source: { format: 'so', name: 'wp_mysql_parser', bytes } });
-    }
-
     const php = new PHP(await loadNodeRuntime(phpVersion, {
-        extensions,
+        extensions: ['intl'],
         emscriptenOptions: {
             processId: process.pid,
         },

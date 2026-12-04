@@ -35,7 +35,7 @@ if (is_file('fragments.json')) {
 
 require_once __DIR__ . '/../../../lib/sqlite-database-integration/packages/mysql-on-sqlite/src/load.php';
 define('SQLITE_DB_DROPIN_VERSION', '2.2.0');
-$reprint_database = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
+$reprint_database = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
 $reprint_database->exec('CREATE TABLE wp_posts (ID bigint PRIMARY KEY, post_title longtext)');
 $reprint_database->exec("INSERT INTO wp_posts VALUES (1, 'sample database row')");
 $GLOBALS['@pdo'] = $reprint_database->get_connection()->get_pdo();

@@ -3,15 +3,13 @@
 # Used by e2e tests when PHP_BINARY points here instead of the system `php`.
 #
 # By default this delegates to @wp-playground/cli php so the CI still covers
-# the public CLI path. When WP_MYSQL_PARSER_EXTENSION=1 is set, or when
-# PLAYGROUND_PHP_USE_WASM_RUNNER=1 is set, it uses the npm-installed
-# @php-wasm/node runner because the CLI does not expose arbitrary external PHP
-# extensions.
+# the public CLI path. When PLAYGROUND_PHP_USE_WASM_RUNNER=1 is set, it uses
+# the npm-installed @php-wasm/node runner instead.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-if [ "${WP_MYSQL_PARSER_EXTENSION:-}" = "1" ] || [ "${PLAYGROUND_PHP_USE_WASM_RUNNER:-}" = "1" ]; then
+if [ "${PLAYGROUND_PHP_USE_WASM_RUNNER:-}" = "1" ]; then
     if ! node --experimental-wasm-jspi -e 'process.exit(typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function" ? 0 : 1)' >/dev/null 2>&1; then
         echo 'Playground PHP needs JSPI support. Use Node.js 24 or newer before running the harness.' >&2
         exit 1

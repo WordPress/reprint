@@ -266,7 +266,7 @@ class PreparedDatabaseQueryTest extends TestCase {
             if (!extension_loaded('pdo_sqlite')) {
                 $this->markTestSkipped('pdo_sqlite extension required');
             }
-            $driver = new \WP_PDO_MySQL_On_SQLite(
+            $driver = new \WP_MySQL_On_SQLite(
                 'mysql-on-sqlite:path=:memory:;dbname=prepared_queries',
                 null,
                 null,

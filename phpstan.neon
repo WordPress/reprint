@@ -20,7 +20,6 @@ parameters:
             - reprint-server-wp/index.php
             - reprint-server-wp/uninstall.php
             - reprint-server-wp/vendor/
-            - lib/sqlite-database-integration/packages/mysql-on-sqlite/src/mysql/native/
         analyse:
             - packages/reprint-server/src/class-sqlite-driver-pdo.php
             - packages/reprint-client/src/lib/mysql-query-stream/
