@@ -138,7 +138,7 @@ class NewSiteUrlSqliteTest extends TestCase
         require_once $driver;
 
         $dsn = "mysql-on-sqlite:path={$dbPath};dbname={$dbName}";
-        $pdo = new \WP_PDO_MySQL_On_SQLite($dsn, null, null, [
+        $pdo = new \WP_MySQL_On_SQLite($dsn, null, null, [
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
             \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
         ]);

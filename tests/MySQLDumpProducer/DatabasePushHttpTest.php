@@ -125,7 +125,7 @@ class DatabasePushHttpTest extends MySQLDumpProducerTestBase {
         if ($engine === 'sqlite') {
             require_once \Reprint\Importer\resolve_sqlite_integration_path('/packages/mysql-on-sqlite/src/load.php');
             $dsn = 'mysql-on-sqlite:path=' . $this->root . '/source.sqlite;dbname=source';
-            $source = new WP_PDO_MySQL_On_SQLite($dsn, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $source = new WP_MySQL_On_SQLite($dsn, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         } else {
             $dsn = 'mysql:host=' . getenv('DB_HOST') . ';dbname=' . $this->dbName;
             $source = $this->pdo;
@@ -351,7 +351,7 @@ class DatabasePushHttpTest extends MySQLDumpProducerTestBase {
         if ($engine === 'sqlite') {
             require_once \Reprint\Importer\resolve_sqlite_integration_path('/packages/mysql-on-sqlite/src/load.php');
             $dsn = 'mysql-on-sqlite:path=' . $this->root . '/cli;;source.sqlite;dbname=source';
-            $database = new WP_PDO_MySQL_On_SQLite($dsn);
+            $database = new WP_MySQL_On_SQLite($dsn);
         } else {
             $dsn = 'mysql:host=' . getenv('DB_HOST') . ';dbname=' . $this->dbName;
             $database = $this->pdo;

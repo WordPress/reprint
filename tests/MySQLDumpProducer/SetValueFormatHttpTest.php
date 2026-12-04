@@ -99,7 +99,7 @@ class SetValueFormatHttpTest extends MySQLDumpProducerTestBase {
             self::assertSame(['0', '1', '6', null], $target->query('SELECT CAST(CAST(flags AS UNSIGNED) AS CHAR) FROM wp_sets ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
             return;
         }
-        $sqlite = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
+        $sqlite = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
         $connection = new \Reprint\Importer\Database\PdoDatabaseConnection($sqlite, $sqlite->get_connection()->get_pdo());
         try {
             if ($legacy_client) {

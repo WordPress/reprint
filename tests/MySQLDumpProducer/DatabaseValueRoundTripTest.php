@@ -130,7 +130,7 @@ class DatabaseValueRoundTripTest extends MySQLDumpProducerTestBase {
         $sql = $this->getDumpSQL(['set_value_format' => $format, 'batch_size' => 1, 'max_statement_size' => 2048]);
         $root = sys_get_temp_dir() . '/reprint-set-roundtrip-' . bin2hex(random_bytes(5));
         mkdir($root);
-        $sqlite = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
+        $sqlite = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
         $connection = new \Reprint\Importer\Database\PdoDatabaseConnection($sqlite, $sqlite->get_connection()->get_pdo());
         try {
             $client = new ImportClient('https://source.example/', $root, $root . '/files');

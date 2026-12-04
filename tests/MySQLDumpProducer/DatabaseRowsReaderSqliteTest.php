@@ -75,7 +75,7 @@ final class DatabaseRowsReaderSqliteTest extends TestCase {
             if (!$selected_locale) {
                 $this->markTestSkipped('Install a UTF-8 locale with a multibyte decimal separator, such as ps_AF.UTF-8.');
             }
-            $database = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
+            $database = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
             $database->exec('CREATE TABLE wp_numbers (id DOUBLE PRIMARY KEY, amount DOUBLE)');
             $database->exec('INSERT INTO wp_numbers VALUES (1.2345678901234567, 1.7976931348623157e308), (1.2345678901234569, 4.9406564584124654e-324)');
             $options = ['tables_to_process' => ['wp_numbers'], 'batch_size' => 1];
@@ -104,7 +104,7 @@ final class DatabaseRowsReaderSqliteTest extends TestCase {
 
     public function testDoubleCursorAndReloadKeepAllDigitsWithLowPhpPrecision(): void
     {
-        $database = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
+        $database = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
         $database->exec('CREATE TABLE wp_numbers (id DOUBLE PRIMARY KEY, flags SET(\'\',\'a\'))');
         $database->exec("INSERT INTO wp_numbers VALUES (1.2345678901234567, 'a'), (1.2345678901234569, '')");
         $precision = ini_set('precision', '3');
@@ -135,7 +135,7 @@ final class DatabaseRowsReaderSqliteTest extends TestCase {
     public function testPushReadsSqliteNumbersWithoutRoundingOrCastingSetLabels(): void
     {
         require_once __DIR__ . '/../../packages/reprint-client/src/lib/database-push/class-database-push-source.php';
-        $database = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
+        $database = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
         $database->exec("CREATE TABLE wp_numbers (id DOUBLE PRIMARY KEY, flags SET('', 'a'), bits BIT(16))");
         $database->exec("INSERT INTO wp_numbers VALUES (1.2345678901234567, 'a', 257), (1.2345678901234569, '', NULL)");
         $precision = ini_set('precision', '3');
@@ -273,9 +273,9 @@ final class DatabaseRowsReaderSqliteTest extends TestCase {
         $this->assertStringContainsString(base64_encode('https://old.example/two'), $sql);
     }
 
-    private function open_database(): WP_PDO_MySQL_On_SQLite
+    private function open_database(): WP_MySQL_On_SQLite
     {
-        $database = new WP_PDO_MySQL_On_SQLite(
+        $database = new WP_MySQL_On_SQLite(
             "mysql-on-sqlite:path={$this->database_path};dbname=wp_test",
             null,
             null,

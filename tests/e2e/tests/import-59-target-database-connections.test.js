@@ -110,7 +110,7 @@ describeWithHostPhpProcess('Target database connection classes', () => {
             $drained_result->closeCursor();
             run_contract($mysql_database);
 
-            $sqlite = new WP_PDO_MySQL_On_SQLite(
+            $sqlite = new WP_MySQL_On_SQLite(
                 'mysql-on-sqlite:path=:memory:;dbname=wp',
                 null,
                 null,

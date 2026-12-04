@@ -61,7 +61,6 @@ const OPTIONS_BY_IMPORTER = new Map(
 const PLAYGROUND_PHP_BINARY = process.env.BENCH_PLAYGROUND_PHP_BINARY || join(PROJECT_ROOT, 'tests', 'e2e', 'ci', 'playground-php.sh');
 const PLAYGROUND_PHP_VERSION = process.env.PLAYGROUND_PHP_VERSION || '8.3';
 const REGISTRY = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'site-registry.json'), 'utf-8'));
-const MYSQL_PARSER_ENABLED = process.env.WP_MYSQL_PARSER_EXTENSION === '1';
 
 async function seedSourceDb() {
     const dbName = `e2e_${SITE.replace(/-/g, '_')}`;
@@ -212,78 +211,12 @@ function playgroundPhpEnv() {
     };
 }
 
-function runNativeMysqlParserProof({ requireParser }) {
-    if (!MYSQL_PARSER_ENABLED) {
-        return {
-            ok: true,
-            details: {
-                wp_mysql_parser: 'disabled',
-                native_lexer: 'not requested',
-                native_parser: 'not requested',
-            },
-        };
-    }
-
-    const mode = requireParser ? 'parser' : 'lexer';
-    const verifierPath = join(PROJECT_ROOT, 'tests', 'e2e', 'ci', 'verify-wp-mysql-parser.php');
-
-    try {
-        const stdout = execFileSync(PLAYGROUND_PHP_BINARY, [verifierPath, PROJECT_ROOT, mode], {
-            cwd: PROJECT_ROOT,
-            timeout: 120_000,
-            encoding: 'utf-8',
-            maxBuffer: 16 * 1024 * 1024,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, ...playgroundPhpEnv() },
-        }).trim();
-        return {
-            ok: true,
-            details: stdout ? JSON.parse(stdout) : {},
-        };
-    } catch (e) {
-        return {
-            ok: false,
-            exitCode: e.status === null ? -1 : (e.status || 1),
-            stderr: (e.stderr || '').toString().slice(-4000),
-            stdout: (e.stdout || '').toString().slice(-4000),
-        };
-    }
-}
-
-function proofFailureResult(stage, start, proof, details) {
-    return {
-        stage,
-        elapsedMs: performance.now() - start,
-        attempts: 0,
-        ok: false,
-        exitCode: proof.exitCode || 1,
-        stderr: proof.stderr || '',
-        stdout: proof.stdout || '',
-        details: {
-            ...details,
-            wp_mysql_parser: MYSQL_PARSER_ENABLED ? 'enabled' : 'disabled',
-            native_parser_proof: 'failed',
-        },
-    };
-}
-
 function runPlaygroundSqliteDbPullBenchmark() {
-    const start = performance.now();
     const stateDir = join(tmpdir(), `bench-playground-sqlite-db-pull-${Date.now()}`);
     mkdirSync(stateDir, { recursive: true });
     mkdirSync(fsRootDir(stateDir), { recursive: true });
 
     runPreflightForSite(SITE, stateDir);
-    const proof = runNativeMysqlParserProof({ requireParser: false });
-    const baseDetails = {
-        condition: 'db-pull in PHP.wasm',
-        runtime: `php.wasm ${PLAYGROUND_PHP_VERSION}`,
-        wp_mysql_parser: MYSQL_PARSER_ENABLED ? 'enabled' : 'disabled',
-    };
-    if (!proof.ok) {
-        return proofFailureResult('playground-sqlite-db-pull', start, proof, baseDetails);
-    }
-
     const result = runStage('db-pull', stateDir, [], {
         phpBinary: PLAYGROUND_PHP_BINARY,
         env: playgroundPhpEnv(),
@@ -293,14 +226,13 @@ function runPlaygroundSqliteDbPullBenchmark() {
         ...result,
         stage: 'playground-sqlite-db-pull',
         details: {
-            ...baseDetails,
-            ...proof.details,
+            condition: 'db-pull in PHP.wasm',
+            runtime: `php.wasm ${PLAYGROUND_PHP_VERSION}`,
         },
     };
 }
 
 function runPlaygroundSqliteDbApplyBenchmark() {
-    const start = performance.now();
     const stateDir = join(tmpdir(), `bench-playground-sqlite-db-apply-${Date.now()}`);
     mkdirSync(stateDir, { recursive: true });
     mkdirSync(fsRootDir(stateDir), { recursive: true });
@@ -310,15 +242,6 @@ function runPlaygroundSqliteDbApplyBenchmark() {
         runStage('db-pull', stateDir),
         'playground sqlite benchmark db-pull',
     );
-    const proof = runNativeMysqlParserProof({ requireParser: true });
-    const baseDetails = {
-        condition: 'db-apply to SQLite in PHP.wasm',
-        runtime: `php.wasm ${PLAYGROUND_PHP_VERSION}`,
-        wp_mysql_parser: MYSQL_PARSER_ENABLED ? 'enabled' : 'disabled',
-    };
-    if (!proof.ok) {
-        return proofFailureResult('playground-sqlite-db-apply', start, proof, baseDetails);
-    }
 
     const sqlitePath = join(
         fsRootDir(stateDir),
@@ -341,8 +264,8 @@ function runPlaygroundSqliteDbApplyBenchmark() {
         ...result,
         stage: 'playground-sqlite-db-apply',
         details: {
-            ...baseDetails,
-            ...proof.details,
+            condition: 'db-apply to SQLite in PHP.wasm',
+            runtime: `php.wasm ${PLAYGROUND_PHP_VERSION}`,
         },
     };
 }

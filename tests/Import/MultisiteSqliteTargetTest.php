@@ -10,7 +10,7 @@ require_once __DIR__ . '/../../lib/sqlite-database-integration/packages/mysql-on
 final class MultisiteSqliteTargetTest extends TestCase {
     public function test_cleanup_uses_the_existing_sqlite_connection_and_can_run_twice(): void
     {
-        $pdo = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=target');
+        $pdo = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=target');
         $database = new PdoDatabaseConnection($pdo, $pdo->get_connection()->get_pdo());
         $target = new MultisiteTarget(['site_id'=>7, 'network_id'=>1, 'base_prefix'=>'wp_'], 'http://target.test');
         foreach ([
@@ -118,15 +118,15 @@ final class MultisiteSqliteTargetTest extends TestCase {
         $this->assertStringNotContainsString('MULTISITE', $config);
     }
 
-    /** @return array{0: WP_PDO_MySQL_On_SQLite, 1: PdoDatabaseConnection} */
+    /** @return array{0: WP_MySQL_On_SQLite, 1: PdoDatabaseConnection} */
     private function sqlite_target(): array
     {
-        $pdo = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=target');
+        $pdo = new WP_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=target');
         return [$pdo, new PdoDatabaseConnection($pdo, $pdo->get_connection()->get_pdo())];
     }
 
     /** Creates the tables a selected-site dump for site 7 leaves before cleanup. */
-    private function create_selected_site(WP_PDO_MySQL_On_SQLite $pdo, string $login): void
+    private function create_selected_site(WP_MySQL_On_SQLite $pdo, string $login): void
     {
         foreach ([
             'DROP TABLE IF EXISTS wp_users, wp_usermeta, wp_sitemeta, wp_7_options',

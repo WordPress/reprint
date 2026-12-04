@@ -330,7 +330,7 @@ final class KeySignedRequestTest extends TestCase {
     {
         require_once __DIR__ . '/../../lib/sqlite-database-integration/packages/mysql-on-sqlite/src/load.php';
         $database_path = $this->root . '/source.sqlite';
-        $database = new \WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=' . $database_path . ';dbname=wp_test');
+        $database = new \WP_MySQL_On_SQLite('mysql-on-sqlite:path=' . $database_path . ';dbname=wp_test');
         $database->exec('CREATE TABLE wp_posts (ID bigint PRIMARY KEY)');
         $configuration = json_decode(file_get_contents($this->root . '/configuration.json'), true);
         $configuration['sqlite_database_path'] = $database_path;
@@ -365,7 +365,7 @@ final class KeySignedRequestTest extends TestCase {
     {
         require_once __DIR__ . '/../../lib/sqlite-database-integration/packages/mysql-on-sqlite/src/load.php';
         $database_path = $this->root . '/source.sqlite';
-        $database = new \WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=' . $database_path . ';dbname=wp_test');
+        $database = new \WP_MySQL_On_SQLite('mysql-on-sqlite:path=' . $database_path . ';dbname=wp_test');
         $database->exec('CREATE TABLE wp_posts (ID bigint PRIMARY KEY, post_content longtext)');
         $database->exec("INSERT INTO wp_posts VALUES (1, 'example')");
         $configuration = json_decode(file_get_contents($this->root . '/configuration.json'), true);
