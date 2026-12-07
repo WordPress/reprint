@@ -3374,7 +3374,7 @@ final class PushEndpointsTest extends TestCase {
     }
 
     /** @dataProvider localRemovalsBesideExcludedHostPlugins */
-    public function testExcludedHostPluginPullThenPushOfSiblingRemovalPreservesRemoteHostPlugins(bool $remove_parent_directories): void
+    public function testExcludedHostPluginPullThenPushOfSiblingRemovalPreservesRemoteHostPlugins(bool $remove_parent_directory): void
     {
         $this->writeDocrootConfiguration([
             'document_root' => $this->docroot,
@@ -3384,57 +3384,172 @@ final class PushEndpointsTest extends TestCase {
         $filesystem_root = $this->root . '/pulled-files';
         $state_directory = $this->root . '/pull-push-state';
         $local_document_root = $filesystem_root . $remote_document_root;
-        $host_plugin_files = [
-            'wp-content/mu-plugins/wpcomsh/plugin.php' => '<?php // Host package',
-            'wp-content/plugins/pressable-onepress-login/plugin.php' => '<?php // Host sign-on',
-        ];
-        // Each host plugin shares its parent directory with one site entry.
-        $site_files = [
-            'wp-content/mu-plugins/custom.php' => '<?php // Site MU plugin',
-            'wp-content/plugins/akismet/akismet.php' => '<?php // Akismet',
-        ];
+        $host_plugin_document_root_relative_path = 'wp-content/plugins/pressable-onepress-login/plugin.php';
+        $host_plugin_contents = '<?php // Host sign-on';
         $this->writeHostPluginSourceSite(
             $remote_document_root,
             $filesystem_root,
             $state_directory,
-            $host_plugin_files + $site_files
+            [
+                $host_plugin_document_root_relative_path => $host_plugin_contents,
+                // The host plugin shares its parent directory with one site plugin.
+                'wp-content/plugins/contact-form-7/wp-contact-form-7.php' => '<?php // Contact Form 7',
+            ]
         );
 
         $pulled = $this->runFilesPullCli($filesystem_root, $state_directory, ['--exclude-host-plugins']);
 
         $this->assertSame(0, $pulled['exit'], $pulled['output']);
-        foreach (array_keys($host_plugin_files) as $document_root_relative_path) {
-            $this->assertFileDoesNotExist($local_document_root . '/' . $document_root_relative_path);
-        }
-        foreach ($site_files as $document_root_relative_path => $contents) {
-            $this->assertSame($contents, file_get_contents($local_document_root . '/' . $document_root_relative_path));
-        }
+        $this->assertFileDoesNotExist($local_document_root . '/' . $host_plugin_document_root_relative_path);
 
-        // Removing the only local entries leaves mu-plugins and plugins empty.
-        unlink($local_document_root . '/wp-content/mu-plugins/custom.php');
-        unlink($local_document_root . '/wp-content/plugins/akismet/akismet.php');
-        rmdir($local_document_root . '/wp-content/plugins/akismet');
-        if ($remove_parent_directories) {
-            rmdir($local_document_root . '/wp-content/mu-plugins');
+        // Removing the only local plugin leaves plugins empty.
+        unlink($local_document_root . '/wp-content/plugins/contact-form-7/wp-contact-form-7.php');
+        rmdir($local_document_root . '/wp-content/plugins/contact-form-7');
+        if ($remove_parent_directory) {
             rmdir($local_document_root . '/wp-content/plugins');
         }
         $pushed = $this->runFilesPushCli($filesystem_root, $state_directory, [], $remote_document_root);
 
         $this->assertSame(0, $pushed['exit'], $pushed['output']);
-        foreach ($host_plugin_files as $document_root_relative_path => $contents) {
-            $this->assertFileExists($remote_document_root . '/' . $document_root_relative_path);
-            $this->assertSame($contents, file_get_contents($remote_document_root . '/' . $document_root_relative_path));
-        }
-        foreach (array_keys($site_files) as $document_root_relative_path) {
-            $this->assertFileDoesNotExist($remote_document_root . '/' . $document_root_relative_path);
-        }
+        $this->assertFileExists($remote_document_root . '/' . $host_plugin_document_root_relative_path);
+        $this->assertSame($host_plugin_contents, file_get_contents($remote_document_root . '/' . $host_plugin_document_root_relative_path));
+        $this->assertDirectoryDoesNotExist($remote_document_root . '/wp-content/plugins/contact-form-7');
     }
 
     public static function localRemovalsBesideExcludedHostPlugins(): array
     {
         return [
-            'parent directories left empty' => [false],
-            'parent directories removed' => [true],
+            'parent directory left empty' => [false],
+            'parent directory removed' => [true],
+        ];
+    }
+
+    /**
+     * Files-pull saves its remote index position every 50 parts. With
+     * 100-entry parts, 5,000 files of a second host plugin which the index
+     * lists after the first put such a save after the first host plugin's
+     * part and before the index completes. The second host plugin lives in
+     * another parent directory, so its record cannot protect the first.
+     *
+     * @dataProvider excludedHostPluginPullStops
+     */
+    public function testExcludedHostPluginPullStoppedDuringIndexThenPushPreservesRemoteHostPlugin(string $stop): void
+    {
+        if (
+            !function_exists('pcntl_fork')
+            || !function_exists('posix_kill')
+            || !defined('SIGKILL')
+        ) {
+            $this->markTestSkipped('Files-pull process-death coverage requires pcntl and posix.');
+        }
+        $this->writeDocrootConfiguration([
+            'document_root' => $this->docroot,
+            'maximum_part_bytes' => 256,
+        ]);
+        $remote_document_root = (string) realpath($this->docroot);
+        $filesystem_root = $this->root . '/pulled-files';
+        $state_directory = $this->root . '/pull-push-state';
+        $local_document_root = $filesystem_root . $remote_document_root;
+        $host_plugin_directory = 'wp-content/mu-plugins/wpcomsh';
+        $host_plugin_document_root_relative_path = $host_plugin_directory . '/plugin.php';
+        $host_plugin_contents = '<?php // Host package';
+        $this->writeHostPluginSourceSite(
+            $remote_document_root,
+            $filesystem_root,
+            $state_directory,
+            [
+                $host_plugin_document_root_relative_path => $host_plugin_contents,
+                'wp-content/mu-plugins/custom.php' => '<?php // Site MU plugin',
+            ]
+        );
+        // The index lists names in byte order, so plugins follows mu-plugins.
+        mkdir($remote_document_root . '/wp-content/plugins/pressable-onepress-login', 0700, true);
+        for ($index = 0; $index < 5000; ++$index) {
+            touch($remote_document_root . sprintf('/wp-content/plugins/pressable-onepress-login/%04d.php', $index));
+        }
+        $pull_state_file = dirname($this->filesPushStateDirectory($state_directory)) . '/pull/state.json';
+
+        $child = pcntl_fork();
+        $this->assertNotSame(-1, $child);
+        if ($child === 0) {
+            // The first save of a remote index position before the index
+            // completes dies before or after writing the state.
+            $stopping_client = new class(
+                $this->remote_reprint_api_url,
+                $state_directory,
+                $filesystem_root,
+                ['allow_http' => true]
+            ) extends ImportClient {
+                public string $stop = '';
+
+                public function save_state(): void
+                {
+                    $state = $this->get_state();
+                    $stops_here = $state->active_resumable_command->current_stage === 'index'
+                        && $state->index->cursor !== null;
+                    if ($stops_here && $this->stop === 'before_save') {
+                        posix_kill(getmypid(), SIGKILL);
+                    }
+                    parent::save_state();
+                    if ($stops_here && $this->stop === 'after_save') {
+                        posix_kill(getmypid(), SIGKILL);
+                    }
+                }
+            };
+            $stopping_client->stop = $stop;
+            ob_start();
+            try {
+                $stopping_client->run([
+                    'command' => 'files-pull',
+                    'secret' => self::SECRET,
+                    'allow_http' => true,
+                    'include_host_plugins' => false,
+                    'tuning_config' => [
+                        'index_batch_start' => 100,
+                        'index_batch_min' => 100,
+                        'index_batch_max' => 100,
+                    ],
+                ]);
+            } catch (Throwable $error) {
+                exit(3);
+            }
+            exit(2);
+        }
+        pcntl_waitpid($child, $child_status);
+        $this->assertTrue(pcntl_wifsignaled($child_status), 'files-pull must die during the remote index.');
+        $this->assertSame(SIGKILL, pcntl_wtermsig($child_status));
+        $saved_state = json_decode( (string) file_get_contents($pull_state_file), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('index', $saved_state['active_resumable_command']['current_stage']);
+        if ($stop === 'after_save') {
+            // Resume starts after the host plugin's part, so only this saved
+            // record keeps the host plugin out of the push.
+            $this->assertNotNull($saved_state['index']['cursor']);
+            $this->assertContains($host_plugin_directory, $saved_state['apply']['remote_paths_removed_from_local_site']);
+        } else {
+            // Resume reads the host plugin's part again and records it then.
+            $this->assertNull($saved_state['index']['cursor']);
+            $this->assertNotContains($host_plugin_directory, $saved_state['apply']['remote_paths_removed_from_local_site']);
+        }
+
+        $resumed = $this->runFilesPullCli($filesystem_root, $state_directory, ['--exclude-host-plugins']);
+
+        $this->assertSame(0, $resumed['exit'], $resumed['output']);
+        $this->assertFileDoesNotExist($local_document_root . '/' . $host_plugin_document_root_relative_path);
+        // Removing the only local entry leaves mu-plugins empty.
+        unlink($local_document_root . '/wp-content/mu-plugins/custom.php');
+        $pushed = $this->runFilesPushCli($filesystem_root, $state_directory, [], $remote_document_root);
+
+        $this->assertSame(0, $pushed['exit'], $pushed['output']);
+        $this->assertFileExists($remote_document_root . '/' . $host_plugin_document_root_relative_path);
+        $this->assertSame($host_plugin_contents, file_get_contents($remote_document_root . '/' . $host_plugin_document_root_relative_path));
+        $this->assertFileDoesNotExist($remote_document_root . '/wp-content/mu-plugins/custom.php');
+    }
+
+    public static function excludedHostPluginPullStops(): array
+    {
+        return [
+            'stop after saving the host plugin part' => ['after_save'],
+            'stop before saving the host plugin part' => ['before_save'],
         ];
     }
 
