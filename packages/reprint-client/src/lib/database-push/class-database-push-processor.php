@@ -150,6 +150,25 @@ class DatabasePushProcessor {
                                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                                 ( defined('Pdo\\Sqlite::ATTR_OPEN_FLAGS') ? constant('Pdo\\Sqlite::ATTR_OPEN_FLAGS') : PDO::SQLITE_ATTR_OPEN_FLAGS ) => ( defined('Pdo\\Sqlite::OPEN_READONLY') ? constant('Pdo\\Sqlite::OPEN_READONLY') : PDO::SQLITE_OPEN_READONLY ),
                             ]);
+                            // The driver upgrades a database saved by an older
+                            // version on connect, which a read-only source refuses
+                            // with "attempt to write a readonly database".
+                            try {
+                                $saved_driver_version = $sqlite->query('SELECT value FROM ' . WP_MySQL_On_SQLite::GLOBAL_VARIABLES_TABLE_NAME . " WHERE name = '" . WP_MySQL_On_SQLite::DRIVER_VERSION_VARIABLE_NAME . "'")->fetchColumn();
+                            } catch (PDOException $error) {
+                                $saved_driver_version = false;
+                            }
+                            // Defined by the bundled load.php required above.
+                            $bundled_driver_version = constant('SQLITE_DRIVER_VERSION');
+                            if (!is_string($saved_driver_version) || version_compare($bundled_driver_version, $saved_driver_version, '>')) {
+                                throw new RuntimeException(sprintf(
+                                    'Database push cannot read %s: SQLite Database Integration %s last configured it, and Reprint\'s bundled driver %s would have to upgrade it, which a push never does. Update the local site\'s SQLite Database Integration plugin to %s or newer and load the site once, then push again.',
+                                    $settings['path'],
+                                    is_string($saved_driver_version) ? $saved_driver_version : 'an unknown version',
+                                    $bundled_driver_version,
+                                    $bundled_driver_version
+                                ));
+                            }
                             $database = new WP_MySQL_On_SQLite($this->source['dsn'], null, null, ['sqlite_pdo' => $sqlite]);
                         } else {
                             $database = \WordPress\Reprint\Server\Utils::connect_mysql($this->source['dsn'], $this->source['user'], $this->source['pass']);

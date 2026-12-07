@@ -162,6 +162,46 @@ class DatabasePushHttpTest extends MySQLDumpProducerTestBase {
         return [['myisam'], ['sqlite']];
     }
 
+    /**
+     * The bundled driver upgrades a database an older driver saved. A push
+     * opens its source read-only, so it must refuse with the versions instead
+     * of failing inside the upgrade or changing the user's database.
+     */
+    public function testSqliteSourceSavedByAnOlderDriverIsRefusedUnchanged(): void {
+        require_once \Reprint\Importer\resolve_sqlite_integration_path('/packages/mysql-on-sqlite/src/load.php');
+        $dsn = 'mysql-on-sqlite:path=' . $this->root . '/source.sqlite;dbname=source';
+        $source = new WP_MySQL_On_SQLite($dsn, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $source->exec('CREATE TABLE wp_values (id int PRIMARY KEY, value longtext)');
+        $source->exec("INSERT INTO wp_values VALUES (1, 'https://local.test/page')");
+        $source = null;
+        // A database written by an earlier Reprint release records this version.
+        $raw = new PDO('sqlite:' . $this->root . '/source.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $raw->prepare('UPDATE ' . WP_MySQL_On_SQLite::GLOBAL_VARIABLES_TABLE_NAME . ' SET value = ? WHERE name = ?')
+            ->execute(['3.0.0-rc.3', WP_MySQL_On_SQLite::DRIVER_VERSION_VARIABLE_NAME]);
+        $raw = null;
+        $source_hash = hash_file('sha256', $this->root . '/source.sqlite');
+
+        $processor = DatabasePushProcessor::start($this->client(), $this->root . '/source-state', ['dsn' => $dsn, 'user' => '', 'pass' => ''], 'wp_', [], []);
+        try {
+            $message = null;
+            try {
+                do {
+                    $stepped = $processor->next_step();
+                } while ($stepped);
+            } catch (RuntimeException $error) {
+                $message = $error->getMessage();
+            }
+            self::assertSame(
+                'Database push cannot read ' . $this->root . '/source.sqlite: SQLite Database Integration 3.0.0-rc.3 last configured it, and Reprint\'s bundled driver ' . SQLITE_DRIVER_VERSION . ' would have to upgrade it, which a push never does. Update the local site\'s SQLite Database Integration plugin to ' . SQLITE_DRIVER_VERSION . ' or newer and load the site once, then push again.',
+                $message
+            );
+            self::assertSame('failed', $processor->get_status()['phase']);
+            self::assertSame($source_hash, hash_file('sha256', $this->root . '/source.sqlite'));
+        } finally {
+            $processor->close();
+        }
+    }
+
     public function testOldMysqlSourceExportsEnumBinaryAndSpatialValues(): void {
         $host = getenv('REPRINT_MYSQL55_HOST');
         if (!$host) {

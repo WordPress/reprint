@@ -158,6 +158,7 @@ function generate_sqlite_loader_code(array $sqlite): string
     );
     $db_dir = addslashes($sqlite['db_dir']);
     $db_file = addslashes($sqlite['db_file']);
+    $db_path = addslashes(wp_join_unix_paths($sqlite['db_dir'], $sqlite['db_file']));
 
     // The heredoc below is the code that ends up in runtime.php.
     // It runs via auto_prepend_file (nginx-fpm) or the router
@@ -173,6 +174,10 @@ PROXY_HEADER
     . "\n"
     . "if (!defined('DB_DIR'))  define('DB_DIR',  '{$db_dir}');\n"
     . "if (!defined('DB_FILE')) define('DB_FILE', '{$db_file}');\n"
+    . "// SQLite Database Integration 3.1 and later prefer DB_PATH over\n"
+    . "// DB_DIR/DB_FILE. Define it first so a DB_PATH in the source\n"
+    . "// wp-config.php cannot point the site at the source host's file.\n"
+    . "if (!defined('DB_PATH')) define('DB_PATH', '{$db_path}');\n"
     . "\n"
     . <<<'PROXY_BODY'
 if (!function_exists('mysqli_connect')) {

@@ -6462,6 +6462,21 @@ class ImportClient
             if ($sqlite_path === "") {
                 $sqlite_path = null;
             }
+            // db-apply records this path for apply-runtime, and SQLite
+            // Database Integration 3.1 rejects a relative database path at
+            // runtime. Resolve a relative option against the caller's
+            // working directory, where they typed it.
+            $stated_sqlite_path = $options["target_sqlite_path"] ?? null;
+            if (
+                $sqlite_path !== null
+                && $sqlite_path === $stated_sqlite_path
+                && !Utils::is_absolute_path( (string) $sqlite_path, Utils::native_path_format())
+            ) {
+                $sqlite_path = Utils::normalize_path(
+                    getcwd() . DIRECTORY_SEPARATOR . $sqlite_path,
+                    Utils::native_path_format()
+                );
+            }
 
             return [
                 "engine" => "sqlite",
@@ -8109,8 +8124,10 @@ class ImportClient
             $pdo = $this->create_sqlite_target_pdo($target_path, $target_db);
             $sqlite_pdo = $pdo->get_connection()->get_pdo();
             if ($import_command === 'db-apply') {
-                // These are connection-local db-apply hints. Avoid journal/sync/locking
-                // PRAGMAs because they alter durability or observable database state.
+                // These are connection-local db-apply hints. The driver already sets
+                // the journal and synchronous modes (WAL and NORMAL since SQLite
+                // Database Integration 3.0). Leave those and locking alone because
+                // they alter durability or observable database state.
                 $sqlite_pdo->exec('PRAGMA temp_store = MEMORY');
                 $sqlite_pdo->exec('PRAGMA cache_size = -32768');
                 $this->audit_log(

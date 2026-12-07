@@ -2,9 +2,10 @@
 # Wrapper that invokes PHP through WordPress Playground's WASM runtime.
 # Used by e2e tests when PHP_BINARY points here instead of the system `php`.
 #
-# By default this delegates to @wp-playground/cli php so the CI still covers
-# the public CLI path. When PLAYGROUND_PHP_USE_WASM_RUNNER=1 is set, it uses
-# the npm-installed @php-wasm/node runner instead.
+# By default this delegates to @wp-playground/cli php, the public CLI path.
+# When PLAYGROUND_PHP_USE_WASM_RUNNER=1 is set, it uses the npm-installed
+# @php-wasm/node runner instead. The CI jobs set it because each CLI call
+# starts several times slower.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,7 +45,7 @@ done
 # php-wasm-runner.mjs does: scripts generated under /tmp may require files from
 # the checkout without naming it in their arguments.
 cwd_top=$(echo "$PWD" | cut -d/ -f1-3)
-MOUNT_ARGS+=("--mount=${cwd_top}:${cwd_top}")
+[ "$cwd_top" != "/" ] && MOUNT_ARGS+=("--mount=${cwd_top}:${cwd_top}")
 [ -d /tmp ] && MOUNT_ARGS+=("--mount=/tmp:/tmp")
 [ -d /srv ] && MOUNT_ARGS+=("--mount=/srv:/srv")
 
