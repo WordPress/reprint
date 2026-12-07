@@ -17860,7 +17860,12 @@ if (
                 "If files-pull ran with --remap, pass the same --remap pairs here\n" .
                 "so the merge lands where the pull put wp-content. The command\n" .
                 "refuses other rules, and refuses a missing --remap after a\n" .
-                "remapped pull or a --remap after a pull without one.\n",
+                "remapped pull or a --remap after a pull without one.\n" .
+                "\n" .
+                "When the pull remaps :wp-content: onto the site's own wp-content,\n" .
+                "move that directory aside before the pull and pass it as --from:\n" .
+                "a mirror pull deletes local-only entries in its selection, and a\n" .
+                "catch-up pull refuses a non-empty --fs-root by default.\n",
             "extra" =>
                 "What counts as one entry:\n" .
                 "  plugins, mu-plugins, themes  one level down, each child whole\n" .
