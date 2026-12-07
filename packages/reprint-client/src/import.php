@@ -6678,7 +6678,7 @@ class ImportClient
         $this->assert_file_pull_completed();
         // Resolve before the first path_mapper() call, which caches the rules.
         $this->resolved_path_mappings = $this->resolve_remap($options["remap"] ?? []);
-        $this->assert_merge_remap_matches_file_pull();
+        $this->assert_merge_remap_matches_file_pull($options["remap"] ?? []);
         $state = $this->get_state();
 
         // WP_CONTENT_DIR defaults to ABSPATH/wp-content.
@@ -6774,51 +6774,41 @@ class ImportClient
      *
      * The local index places each remote path where those rules put it, so
      * other rules would merge into a wp-content the pull never wrote. State
-     * keeps only the pull's fingerprint, so an error can name the rules this
-     * command received but not the ones the pull used.
+     * keeps only a fingerprint of the paths the pull's rules resolved to, so
+     * an error can show the pairs this command received but not the pull's.
+     *
+     * @param array<int,array{0:string,1:string}> $remap_raw --remap SOURCE TARGET pairs as received.
      */
-    private function assert_merge_remap_matches_file_pull(): void
+    private function assert_merge_remap_matches_file_pull(array $remap_raw): void
     {
         $pull_fingerprint = $this->get_state()->resolved_path_mappings_fingerprint;
-        $merge_fingerprint = $this->resolved_path_mappings_fingerprint($this->resolved_path_mappings);
-        if ($pull_fingerprint === $merge_fingerprint) {
+        if ($pull_fingerprint === $this->resolved_path_mappings_fingerprint($this->resolved_path_mappings)) {
             return;
         }
 
-        $received_rules = implode(", ", array_map(
-            static function (string $source, string $target): string {
-                return "{$source} -> {$target}";
-            },
-            array_keys($this->resolved_path_mappings),
-            $this->resolved_path_mappings,
-        ));
-        if ($pull_fingerprint === null) {
-            // A files-pull from before remap tracking. It recorded nothing to
-            // compare --remap rules against.
-            if ($this->resolved_path_mappings === []) {
-                return;
-            }
-            throw new RuntimeException(
-                "merge-wp-content cannot check --remap ({$received_rules}) against the completed files-pull: " .
-                    "that pull recorded no remap rules. Run merge-wp-content without --remap, " .
-                    "or pull again with a new --state-dir.",
+        if ($remap_raw === []) {
+            throw new InvalidArgumentException(
+                "merge-wp-content received no --remap, but the completed files-pull used --remap rules. " .
+                    "Pass the --remap SOURCE TARGET pairs given to files-pull.",
             );
         }
+        $received_pairs = implode(" ", array_map(
+            static function (array $pair): string {
+                return "--remap {$pair[0]} {$pair[1]}";
+            },
+            $remap_raw,
+        ));
         if ($pull_fingerprint === $this->resolved_path_mappings_fingerprint([])) {
             throw new InvalidArgumentException(
-                "merge-wp-content received --remap ({$received_rules}), but the completed files-pull used no --remap rules. " .
+                "merge-wp-content received {$received_pairs}, but the completed files-pull used no --remap rules. " .
                     "Run merge-wp-content without --remap.",
             );
         }
-        if ($this->resolved_path_mappings === []) {
-            throw new InvalidArgumentException(
-                "merge-wp-content needs the --remap rules the completed files-pull used, but received none. " .
-                    "Pass the same --remap SOURCE TARGET pairs given to files-pull.",
-            );
-        }
         throw new InvalidArgumentException(
-            "merge-wp-content received --remap rules ({$received_rules}) that differ from the ones the completed files-pull used. " .
-                "Pass the same --remap SOURCE TARGET pairs given to files-pull.",
+            "merge-wp-content received {$received_pairs} with --fs-root at {$this->filesystem_root}, " .
+                "and these rules resolve to different paths than the completed files-pull's rules did. " .
+                "Pass the --remap pairs and --fs-root given to files-pull. If the source site's paths " .
+                "have changed since that pull, pull again with a new --state-dir.",
         );
     }
 

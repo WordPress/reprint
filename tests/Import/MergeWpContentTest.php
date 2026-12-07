@@ -3,7 +3,6 @@
 namespace ImportTests;
 
 use PHPUnit\Framework\TestCase;
-use WordPress\Reprint\Server\Utils;
 
 require_once __DIR__ . '/../../packages/reprint-client/bin/reprint-client';
 
@@ -572,14 +571,14 @@ class MergeWpContentTest extends TestCase
             );
             $this->fail('different --remap rules should have stopped the command');
         } catch (\InvalidArgumentException $exception) {
-            $this->assertStringContainsString('differ from the ones the completed files-pull used', $exception->getMessage());
-            // Windows realpath() returns backslashes; remap targets use forward slashes.
-            $resolvedFilesystemRoot = Utils::normalize_path(realpath($this->filesystemRoot), Utils::native_path_format());
+            $message = $exception->getMessage();
+            $this->assertStringContainsString('resolve to different paths than the completed files-pull', $message);
             $this->assertStringContainsString(
-                '/srv/htdocs/wp-content -> ' . $resolvedFilesystemRoot . '/elsewhere/wp-content,',
-                $exception->getMessage(),
-                'the error names the rules it received',
+                '--remap :wp-content: :fs-root:/elsewhere/wp-content',
+                $message,
+                'the error shows the pair as the command received it',
             );
+            $this->assertMatchesRegularExpression('/--fs-root at \S*fs-root,/', $message, 'and the --fs-root it resolved against');
         }
 
         $this->assertFileExists($this->localWpContent . '/plugins/local-only/plugin.php', 'and nothing moved');
@@ -594,7 +593,7 @@ class MergeWpContentTest extends TestCase
             $this->merge(self::DETACHED_LAYOUT, null, [], [[':wp-content:', ':fs-root:/wp-content']]);
             $this->fail('a missing --remap should have stopped the command');
         } catch (\InvalidArgumentException $exception) {
-            $this->assertStringContainsString('but received none', $exception->getMessage());
+            $this->assertStringContainsString('received no --remap', $exception->getMessage());
         }
 
         $this->assertFileExists($this->localWpContent . '/plugins/local-only/plugin.php');
@@ -614,20 +613,6 @@ class MergeWpContentTest extends TestCase
 
         $this->assertFileExists($this->localWpContent . '/plugins/local-only/plugin.php');
         $this->assertDirectoryDoesNotExist($this->filesystemRoot . '/wp-content');
-    }
-
-    public function testTheCommandRefusesARemapItCannotCheckAgainstAnOlderPull(): void
-    {
-        $this->writeLocal('plugins/local-only/plugin.php', '<?php // local');
-
-        try {
-            $this->merge(self::DETACHED_LAYOUT, null, [[':wp-content:', ':fs-root:/wp-content']]);
-            $this->fail('a --remap with no recorded pull rules should have stopped the command');
-        } catch (\RuntimeException $exception) {
-            $this->assertStringContainsString('that pull recorded no remap rules', $exception->getMessage());
-        }
-
-        $this->assertFileExists($this->localWpContent . '/plugins/local-only/plugin.php');
     }
 
     public function testTheOverlapGuardChecksTheRemappedDestinations(): void
@@ -656,12 +641,10 @@ class MergeWpContentTest extends TestCase
     }
 
     /**
-     * @param array<int,array{0:string,1:string}>      $remap     --remap pairs passed to merge-wp-content.
-     * @param array<int,array{0:string,1:string}>|null $pullRemap --remap pairs the completed files-pull
-     *                                                            used, or null for state written before
-     *                                                            remap tracking.
+     * @param array<int,array{0:string,1:string}> $remap     --remap pairs passed to merge-wp-content.
+     * @param array<int,array{0:string,1:string}> $pullRemap --remap pairs the completed files-pull used.
      */
-    private function merge(array $pathsUrls = [], ?string $from = null, array $remap = [], ?array $pullRemap = null): void
+    private function merge(array $pathsUrls = [], ?string $from = null, array $remap = [], array $pullRemap = []): void
     {
         $this->writeState([
             'preflight' => [
@@ -679,12 +662,10 @@ class MergeWpContentTest extends TestCase
             ],
         ]);
 
-        if ($pullRemap !== null) {
-            // files-pull records its rules' fingerprint on this call.
-            $pullClient = $this->makeClient();
-            $this->loadClientState($pullClient);
-            $pullClient->prepare_files_pull_options(['remap' => $pullRemap]);
-        }
+        // files-pull records its rules' fingerprint on this call.
+        $pullClient = $this->makeClient();
+        $this->loadClientState($pullClient);
+        $pullClient->prepare_files_pull_options(['remap' => $pullRemap]);
 
         $client = $this->makeClient();
         $this->loadClientState($client);
