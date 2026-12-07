@@ -123,7 +123,8 @@ By default, `files-pull` refuses to start if `--fs-root` is non-empty (to preven
 - `--on-fs-root-nonempty=preserve-local`: import into the non-empty directory while preserving all existing local content.
 
 In `preserve-local` mode:
-- Existing files are never overwritten — if anything (regular file, symlink, directory) already exists at a remote file's path, the remote file is skipped.
+- Pre-existing local content is never overwritten — the file diff skips a remote path that no earlier pull recorded in the remote index when anything (regular file, symlink, directory) already exists at its local path. Recorded files are delta-updated like any pull.
+- A remote symlink replaces the local link at its path only when the remote index records a link there, because the journal records a link only after Reprint creates it. On Windows a junction or a file copy may stand in for that link, so a regular file counts there too; on Unix only an actual link does. When such a recorded link already has the source's value, the pull records the source's current ctime and size instead, so it is not fetched again. A file or directory record never counts (preserve-local records the directories it skips, including a local link to a directory), and directories are always kept. Link parts and intermediate symlinks read the remote index themselves, because the source may send a part nobody requested; file parts rely on the diff alone.
 - Pre-existing symlinks in directory paths are kept, and no new content is ever created through them. If any component of a file's directory path is a symlink, the entire operation is skipped. This is critical for hosting environments where plugins, themes, and WP core are symlinked from a shared location — their contents must not be modified.
 - Non-writable directories are skipped gracefully instead of causing errors.
 - All skipped operations are logged to the audit log with a `PRESERVE-LOCAL` prefix.
