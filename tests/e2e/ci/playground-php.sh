@@ -40,7 +40,11 @@ for arg in "$@"; do
     esac
 done
 
-# Always mount common paths
+# Always mount common paths. Mount the working directory's tree too, as
+# php-wasm-runner.mjs does: scripts generated under /tmp may require files from
+# the checkout without naming it in their arguments.
+cwd_top=$(echo "$PWD" | cut -d/ -f1-3)
+MOUNT_ARGS+=("--mount=${cwd_top}:${cwd_top}")
 [ -d /tmp ] && MOUNT_ARGS+=("--mount=/tmp:/tmp")
 [ -d /srv ] && MOUNT_ARGS+=("--mount=/srv:/srv")
 
