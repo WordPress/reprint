@@ -82,8 +82,9 @@ final class ExportLibraryLoadTest extends TestCase {
      * @param string               $abspath  ABSPATH relative to the site directory, as WordPress defines it.
      * @param string|null          $included Relative path of the config PHP has included.
      * @param string|null          $expected Expected wp_config_path relative to the site directory.
+     * @param bool                 $database_connects Whether preflight reaches a database.
      */
-    public function testPreflightReportsTheWpConfigThatWpLoadLoaded(array $files, string $abspath, ?string $included, ?string $expected): void
+    public function testPreflightReportsTheWpConfigThatWpLoadLoaded(array $files, string $abspath, ?string $included, ?string $expected, bool $database_connects = true): void
     {
         $directory = sys_get_temp_dir() . '/preflight-wp-config-' . bin2hex(random_bytes(6));
         mkdir($directory, 0700, true);
@@ -106,7 +107,7 @@ final class ExportLibraryLoadTest extends TestCase {
             $script = "<?php\nrequire " . var_export(realpath(self::AUTOLOAD_PATH), true) . ";\n"
                 . 'require ' . var_export(realpath(__DIR__ . '/../lib/sqlite-database-integration/packages/mysql-on-sqlite/src/load.php'), true) . ";\n"
                 . 'require ' . var_export(realpath(self::EXPORT_PATH), true) . ";\n"
-                . <<<'PHP'
+                . ( $database_connects ? <<<'PHP'
             define('SQLITE_DB_DROPIN_VERSION', 'test');
             $database = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
             $database->exec('CREATE TABLE wp_options (option_id bigint PRIMARY KEY, option_name varchar(191), option_value longtext)');
@@ -114,19 +115,37 @@ final class ExportLibraryLoadTest extends TestCase {
             $GLOBALS['wpdb'] = (object) ['dbh' => $database, 'prefix' => 'wp_'];
 
             PHP
+                // Nothing listens on port 1, so the MySQL connection is refused.
+                : <<<'PHP'
+            define('DB_HOST', '127.0.0.1:1');
+            define('DB_NAME', 'wordpress');
+            define('DB_USER', 'wordpress');
+            define('DB_PASSWORD', 'wordpress');
+
+            PHP
+                )
                 . 'define("ABSPATH", ' . var_export($directory . '/' . $abspath . '/', true) . ");\n"
                 . ( $included !== null ? 'require ' . var_export($directory . '/' . $included, true) . ";\n" : '' )
                 . <<<'PHP'
             ob_start();
             $result = endpoint_preflight(['directory' => ABSPATH]);
             ob_end_clean();
-            echo json_encode($result['stats']['database']['wp']['wp_config_path'], JSON_UNESCAPED_SLASHES);
+            echo json_encode(
+                [
+                    'connected' => $result['stats']['database']['connected'],
+                    'wp_config_path' => $result['stats']['database']['wp']['wp_config_path'],
+                ],
+                JSON_UNESCAPED_SLASHES
+            );
             PHP;
             // phpcs:enable WordPress.PHP.DevelopmentFunctions.error_log_var_export
             $result = $this->runPhpCode($script);
             $this->assertSame(0, $result['status'], $result['output']);
             $this->assertSame(
-                $expected === null ? null : $directory . '/' . $expected,
+                [
+                    'connected' => $database_connects,
+                    'wp_config_path' => $expected === null ? null : $directory . '/' . $expected,
+                ],
                 json_decode($result['output'], true, 512, JSON_THROW_ON_ERROR),
                 $result['output']
             );
@@ -135,7 +154,7 @@ final class ExportLibraryLoadTest extends TestCase {
         }
     }
 
-    /** @return array[] Site files, ABSPATH, the included config, and the reported config path. */
+    /** @return array[] Site files, ABSPATH, the included config, the reported config path, and whether the database connects. */
     public static function wpConfigLayouts(): array
     {
         $core = ['wordpress/wp-load.php' => '<?php', 'wordpress/wp-settings.php' => '<?php'];
@@ -176,6 +195,13 @@ final class ExportLibraryLoadTest extends TestCase {
                 'wordpress',
                 null,
                 'wordpress/wp-config.php',
+            ],
+            'config in ABSPATH without a database connection' => [
+                $core + ['wordpress/wp-config.php' => '<?php'],
+                'wordpress',
+                'wordpress/wp-config.php',
+                'wordpress/wp-config.php',
+                false,
             ],
             'config that was not loaded' => [
                 $core + ['wordpress/wp-config.php' => '<?php'],
