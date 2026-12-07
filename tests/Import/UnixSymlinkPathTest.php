@@ -498,6 +498,81 @@ final class UnixSymlinkPathTest extends TestCase {
         return ['regular link' => ['regular'], 'intermediate link' => ['intermediate']];
     }
 
+    /**
+     * Preserve-local creates links through a directory link that a pull wrote.
+     *
+     * This is the WP Cloud layout: `srv/wordpress -> ../wordpress`, and a plugin
+     * links to `srv/wordpress/plugins/akismet/latest -> 5.7.2`. The pull writes
+     * `srv/wordpress` itself, so `latest` must be created through it on the
+     * first pull, and follow the source to `5.8.0` on a later pull. A
+     * `srv/wordpress` link that was in the filesystem root before the first
+     * pull keeps blocking both.
+     *
+     * @dataProvider directory_link_owners
+     * @param bool $local_link_existed Whether `srv/wordpress` was a local link before the first pull.
+     */
+    public function testPreserveLocalCreatesLinksThroughADirectoryLinkAPullWrote(bool $local_link_existed): void
+    {
+        $versions = $this->source . '/wordpress/plugins/akismet';
+        foreach (['5.7.2', '5.8.0'] as $version) {
+            mkdir($versions . '/' . $version, 0700, true);
+            file_put_contents($versions . '/' . $version . '/akismet.php', 'Akismet ' . $version);
+        }
+        symlink('5.7.2', $versions . '/latest');
+        mkdir($this->source . '/srv/htdocs/wp-content/plugins', 0700, true);
+        symlink('../wordpress', $this->source . '/srv/wordpress');
+        symlink('../../../wordpress/plugins/akismet/latest', $this->source . '/srv/htdocs/wp-content/plugins/akismet');
+        $this->assertSame('Akismet 5.7.2', file_get_contents($this->source . '/srv/htdocs/wp-content/plugins/akismet/akismet.php'));
+
+        $files = $this->root . '/files';
+        mkdir($files . '/wp-content', 0700, true);
+        file_put_contents($files . '/wp-content/local.txt', 'local');
+        $local_source = $files . $this->source;
+        if ($local_link_existed) {
+            // The version directories exist locally too, so only the link
+            // in the path keeps `latest` from being created.
+            mkdir($local_source . '/local-wordpress/plugins/akismet/5.7.2', 0700, true);
+            mkdir($local_source . '/local-wordpress/plugins/akismet/5.8.0', 0700, true);
+            mkdir($local_source . '/srv', 0700, true);
+            symlink('../local-wordpress', $local_source . '/srv/wordpress');
+        }
+
+        $wp_content = $this->source . '/srv/htdocs/wp-content';
+        $arguments = ['--include=' . $wp_content, '--remap', $wp_content, ':fs-root:/wp-content',
+            '--on-fs-root-nonempty=preserve-local'];
+        foreach (['5.7.2', '5.8.0'] as $version) {
+            if ($version === '5.8.0') {
+                // The index compares a link's ctime in whole seconds.
+                sleep(1);
+                unlink($versions . '/latest');
+                symlink('5.8.0', $versions . '/latest');
+                $this->pull_files(array_merge($arguments, ['--abort']));
+            }
+            $this->pull_files($arguments);
+
+            $this->assertSame('local', file_get_contents($files . '/wp-content/local.txt'));
+            $this->assertSame('Akismet ' . $version, file_get_contents($local_source . '/wordpress/plugins/akismet/' . $version . '/akismet.php'));
+            $audit_log = file_get_contents($this->root . '/state/audit.log');
+            if ($local_link_existed) {
+                $this->assertSame('../local-wordpress', readlink($local_source . '/srv/wordpress'));
+                $this->assertFalse(is_link($local_source . '/local-wordpress/plugins/akismet/latest'),
+                    'A link that was in the filesystem root before the first pull must not be written through.');
+                $this->assertStringContainsString('(symlink in path): ' . $this->source . '/srv/wordpress/plugins/akismet/latest', $audit_log);
+            } else {
+                $this->assertSame('../wordpress', readlink($local_source . '/srv/wordpress'));
+                $this->assertSame($version, readlink($local_source . '/wordpress/plugins/akismet/latest'));
+                $this->assertSame('Akismet ' . $version, file_get_contents($files . '/wp-content/plugins/akismet/akismet.php'));
+                $this->assertStringNotContainsString('symlink in path', $audit_log);
+            }
+        }
+    }
+
+    /** @return array[] Whether a local link sat where the pull writes `srv/wordpress`. */
+    public static function directory_link_owners(): array
+    {
+        return ['link the pull wrote' => [false], 'link that existed locally' => [true]];
+    }
+
     /** An empty source directory can map directly onto the existing filesystem root. */
     public function testEmptyDirectoryCanMapToTheFilesystemRoot(): void
     {

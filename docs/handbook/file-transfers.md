@@ -64,7 +64,7 @@ File pulls require `--state-dir` to be outside `--fs-root` in both modes. Downlo
 By default, `files-pull` refuses to start if `--fs-root` is non-empty. If you need to use a non-empty local fs-root, the `--on-fs-root-nonempty` flag controls this behavior. It takes the following values:
 
 - `--on-fs-root-nonempty=error` (default): throw an error and abort.
-- `--on-fs-root-nonempty=preserve-local`: import into the non-empty directory while preserving all existing local content. Files and symlinks that an earlier pull wrote are Reprint's own: a later pull updates them when they change on the source, such as a host-managed plugin link that moves to another version directory. A symlink replaces only a link that an earlier pull created; directories that already exist are never replaced.
+- `--on-fs-root-nonempty=preserve-local`: import into the non-empty directory while preserving all existing local content. Files and symlinks that an earlier pull wrote are Reprint's own: a later pull updates them when they change on the source, such as a host-managed plugin link that moves to another version directory. A symlink replaces only a link that an earlier pull created; directories that already exist are never replaced. Nothing is written through a directory symlink that was already in the filesystem root before the first pull, because hosts link shared plugins and WordPress core that way. Reprint does write through a directory symlink that a pull created, as long as it still has the value from the source and points inside the filesystem root. On WP Cloud, for example, the pull creates `srv/wordpress -> ../wordpress` and then each plugin's `srv/wordpress/plugins/<plugin>/latest` link below it.
 
 ## Selecting files
 
