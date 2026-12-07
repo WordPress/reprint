@@ -6691,6 +6691,9 @@ class ImportClient
 
         $this->require_preflight();
         $this->assert_file_pull_completed();
+        // Resolve before the first path_mapper() call, which caches the rules.
+        $this->resolved_path_mappings = $this->resolve_remap($options["remap"] ?? []);
+        $this->assert_merge_remap_matches_file_pull($options["remap"] ?? []);
         $state = $this->get_state();
 
         // WP_CONTENT_DIR defaults to ABSPATH/wp-content.
@@ -6779,6 +6782,49 @@ class ImportClient
                     "does not exist yet. Run files-pull first.",
             );
         }
+    }
+
+    /**
+     * Refuse --remap rules other than those the completed files-pull used.
+     *
+     * The local index places each remote path where those rules put it, so
+     * other rules would merge into a wp-content the pull never wrote. State
+     * keeps only a fingerprint of the paths the pull's rules resolved to, so
+     * an error can show the pairs this command received but not the pull's.
+     *
+     * @param array<int,array{0:string,1:string}> $remap_raw --remap SOURCE TARGET pairs as received.
+     */
+    private function assert_merge_remap_matches_file_pull(array $remap_raw): void
+    {
+        $pull_fingerprint = $this->get_state()->resolved_path_mappings_fingerprint;
+        if ($pull_fingerprint === $this->resolved_path_mappings_fingerprint($this->resolved_path_mappings)) {
+            return;
+        }
+
+        if ($remap_raw === []) {
+            throw new InvalidArgumentException(
+                "merge-wp-content received no --remap, but the completed files-pull used --remap rules. " .
+                    "Pass the --remap SOURCE TARGET pairs given to files-pull.",
+            );
+        }
+        $received_pairs = implode(" ", array_map(
+            static function (array $pair): string {
+                return "--remap {$pair[0]} {$pair[1]}";
+            },
+            $remap_raw,
+        ));
+        if ($pull_fingerprint === $this->resolved_path_mappings_fingerprint([])) {
+            throw new InvalidArgumentException(
+                "merge-wp-content received {$received_pairs}, but the completed files-pull used no --remap rules. " .
+                    "Run merge-wp-content without --remap.",
+            );
+        }
+        throw new InvalidArgumentException(
+            "merge-wp-content received {$received_pairs} with --fs-root at {$this->filesystem_root}, " .
+                "and these rules resolve to different paths than the completed files-pull's rules did. " .
+                "Pass the --remap pairs and --fs-root given to files-pull. If the source site's paths " .
+                "have changed since that pull, pull again with a new --state-dir.",
+        );
     }
 
     /** Refuse overlapping source and destination paths. */
@@ -12045,7 +12091,7 @@ class ImportClient
      */
     private function assert_resolved_path_mappings_consistent(): void
     {
-        $fingerprint = $this->resolved_path_mappings_fingerprint();
+        $fingerprint = $this->resolved_path_mappings_fingerprint($this->resolved_path_mappings);
         $previous = $this->get_state()->resolved_path_mappings_fingerprint ?? null;
 
         $has_remote_index =
@@ -12076,10 +12122,11 @@ class ImportClient
      *
      * Rule order does not matter: remap matching chooses the deepest source
      * path, not the first matching rule.
+     *
+     * @param array<string,string> $rules Source path => target path, from resolve_remap().
      */
-    private function resolved_path_mappings_fingerprint(): string
+    private function resolved_path_mappings_fingerprint(array $rules): string
     {
-        $rules = $this->resolved_path_mappings;
         ksort($rules, SORT_STRING);
         return hash("sha256", json_encode($rules, JSON_UNESCAPED_SLASHES));
     }
@@ -16836,8 +16883,9 @@ if (
             'target' => 'remap',
             'argument_labels' => 'SOURCE TARGET',
             'help' => 'Place SOURCE (a :token: like :wp-uploads: or an absolute path) at TARGET ' .
-                '(a :fs-root: path or an absolute path within --fs-root); repeatable',
-            'commands' => ['pull-files', 'files-pull'],
+                '(a :fs-root: path or an absolute path within --fs-root); repeatable. merge-wp-content needs ' .
+                'the same rules as the files-pull it merges into',
+            'commands' => ['pull-files', 'files-pull', 'merge-wp-content'],
         ],
         [
             'name' => 'include',
@@ -17832,7 +17880,7 @@ if (
             "short" => "Move wp-content entries only the local site has into the pulled tree",
             "usage" =>
                 "reprint merge-wp-content <remote-reprint-api-url> --state-dir=DIR " .
-                "--fs-root=DIR --from=DIR",
+                "--fs-root=DIR --from=DIR [--remap SOURCE TARGET ...]",
             "description" =>
                 "Folds the wp-content directory named by --from into the one the\n" .
                 "file pull wrote under --fs-root. --from is that directory itself,\n" .
@@ -17848,7 +17896,17 @@ if (
                 "with a symlink and would otherwise delete whatever only that\n" .
                 "directory held. The remote Reprint API URL selects the state that\n" .
                 "says where the source site kept wp-content, its plugins, its\n" .
-                "mu-plugins and its uploads; no network calls are made.\n",
+                "mu-plugins and its uploads; no network calls are made.\n" .
+                "\n" .
+                "If files-pull ran with --remap, pass the same --remap pairs here\n" .
+                "so the merge lands where the pull put wp-content. The command\n" .
+                "refuses other rules, and refuses a missing --remap after a\n" .
+                "remapped pull or a --remap after a pull without one.\n" .
+                "\n" .
+                "When the pull remaps :wp-content: onto the site's own wp-content,\n" .
+                "move that directory aside before the pull and pass it as --from:\n" .
+                "a mirror pull deletes local-only entries in its selection, and a\n" .
+                "catch-up pull refuses a non-empty --fs-root by default.\n",
             "extra" =>
                 "What counts as one entry:\n" .
                 "  plugins, mu-plugins, themes  one level down, each child whole\n" .
@@ -17861,7 +17919,12 @@ if (
                 "\n" .
                 "Example:\n" .
                 "  reprint merge-wp-content https://example.com --state-dir=./state \\\n" .
-                "    --fs-root=./files --from=./site/wp-content\n",
+                "    --fs-root=./files --from=./site/wp-content\n" .
+                "\n" .
+                "After pulling wp-content straight into a site directory:\n" .
+                "  reprint merge-wp-content https://example.com --state-dir=./state \\\n" .
+                "    --fs-root=./site --from=./wp-content-before-pull \\\n" .
+                "    --remap :wp-content: :fs-root:/wp-content\n",
         ],
         "apply-runtime" => [
             "level" => "low",

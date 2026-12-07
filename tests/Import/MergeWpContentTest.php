@@ -10,6 +10,12 @@ class MergeWpContentTest extends TestCase
 {
     private const REMOTE_URL = 'https://source.example/export.php';
     private const ABSPATH = '/srv/htdocs/wordpress/';
+    // Plugins and uploads live outside WP_CONTENT_DIR.
+    private const DETACHED_LAYOUT = [
+        'content_dir' => '/srv/htdocs/wp-content',
+        'plugins_dir' => '/srv/plugins',
+        'uploads' => ['basedir' => '/srv/uploads'],
+    ];
 
     private string $tempDir;
     private string $stateDir;
@@ -521,6 +527,107 @@ class MergeWpContentTest extends TestCase
         $this->merge([], $this->pulledWpContent);
     }
 
+    public function testARemappedPullMergesIntoTheRemappedWpContent(): void
+    {
+        // Pulled straight into a site directory: wp-content and the plugins
+        // and uploads WordPress keeps outside it all land in <fs-root>/wp-content.
+        $remap = [[':wp-content:', ':fs-root:/wp-content']];
+        $remappedWpContent = $this->filesystemRoot . '/wp-content';
+        $this->writeFile($remappedWpContent . '/plugins/from-the-pull/plugin.php', '<?php');
+        $this->writeFile($remappedWpContent . '/uploads/2026/01/pulled.jpg', 'pulled');
+        $this->writeLocal('plugins/local-only/plugin.php', '<?php // local');
+        $this->writeLocal('uploads/2026/02/local.jpg', 'local');
+        $this->writeLocal('local-folder/note.txt', 'keep me');
+
+        $this->merge(self::DETACHED_LAYOUT, null, $remap, $remap);
+
+        $this->assertFileExists(
+            $remappedWpContent . '/plugins/local-only/plugin.php',
+            'a local-only plugin lands where the remap put the detached plugins directory',
+        );
+        $this->assertFileExists(
+            $remappedWpContent . '/uploads/2026/02/local.jpg',
+            'a local-only upload lands where the remap put the detached uploads directory',
+        );
+        $this->assertFileExists($remappedWpContent . '/local-folder/note.txt');
+        foreach (['/srv/htdocs/wp-content', '/srv/plugins', '/srv/uploads'] as $unremappedPath) {
+            $this->assertDirectoryDoesNotExist(
+                $this->filesystemRoot . $unremappedPath,
+                'nothing lands at the unremapped source paths',
+            );
+        }
+    }
+
+    public function testTheCommandRefusesRemapRulesThatDifferFromThePull(): void
+    {
+        $this->writeLocal('plugins/local-only/plugin.php', '<?php // local');
+
+        try {
+            $this->merge(
+                self::DETACHED_LAYOUT,
+                null,
+                [[':wp-content:', ':fs-root:/elsewhere/wp-content']],
+                [[':wp-content:', ':fs-root:/wp-content']],
+            );
+            $this->fail('different --remap rules should have stopped the command');
+        } catch (\InvalidArgumentException $exception) {
+            $message = $exception->getMessage();
+            $this->assertStringContainsString('resolve to different paths than the completed files-pull', $message);
+            $this->assertStringContainsString(
+                '--remap :wp-content: :fs-root:/elsewhere/wp-content',
+                $message,
+                'the error shows the pair as the command received it',
+            );
+            $this->assertMatchesRegularExpression('/--fs-root at \S*fs-root,/', $message, 'and the --fs-root it resolved against');
+        }
+
+        $this->assertFileExists($this->localWpContent . '/plugins/local-only/plugin.php', 'and nothing moved');
+        $this->assertDirectoryDoesNotExist($this->filesystemRoot . '/elsewhere');
+    }
+
+    public function testTheCommandRefusesAMissingRemapAfterARemappedPull(): void
+    {
+        $this->writeLocal('plugins/local-only/plugin.php', '<?php // local');
+
+        try {
+            $this->merge(self::DETACHED_LAYOUT, null, [], [[':wp-content:', ':fs-root:/wp-content']]);
+            $this->fail('a missing --remap should have stopped the command');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertStringContainsString('received no --remap', $exception->getMessage());
+        }
+
+        $this->assertFileExists($this->localWpContent . '/plugins/local-only/plugin.php');
+        $this->assertDirectoryDoesNotExist($this->filesystemRoot . '/srv/plugins');
+    }
+
+    public function testTheCommandRefusesARemapAfterAPullWithoutOne(): void
+    {
+        $this->writeLocal('plugins/local-only/plugin.php', '<?php // local');
+
+        try {
+            $this->merge(self::DETACHED_LAYOUT, null, [[':wp-content:', ':fs-root:/wp-content']], []);
+            $this->fail('a --remap the pull never used should have stopped the command');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertStringContainsString('the completed files-pull used no --remap rules', $exception->getMessage());
+        }
+
+        $this->assertFileExists($this->localWpContent . '/plugins/local-only/plugin.php');
+        $this->assertDirectoryDoesNotExist($this->filesystemRoot . '/wp-content');
+    }
+
+    public function testTheOverlapGuardChecksTheRemappedDestinations(): void
+    {
+        $remap = [[':wp-content:', ':fs-root:/wp-content']];
+
+        // Inside the remapped wp-content, but clear of every unremapped path.
+        $from = $this->filesystemRoot . '/wp-content/wp-content-before-pull';
+        mkdir($from, 0755, true);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('one holds the other');
+        $this->merge(self::DETACHED_LAYOUT, $from, $remap, $remap);
+    }
+
     private function copyEntry(string $sourceEntry, string $destinationEntry): void
     {
         $merger = new \WpContentMerger(
@@ -533,7 +640,11 @@ class MergeWpContentTest extends TestCase
         $copyEntry->invoke($merger, $sourceEntry, $destinationEntry);
     }
 
-    private function merge(array $pathsUrls = [], ?string $from = null): void
+    /**
+     * @param array<int,array{0:string,1:string}> $remap     --remap pairs passed to merge-wp-content.
+     * @param array<int,array{0:string,1:string}> $pullRemap --remap pairs the completed files-pull used.
+     */
+    private function merge(array $pathsUrls = [], ?string $from = null, array $remap = [], array $pullRemap = []): void
     {
         $this->writeState([
             'preflight' => [
@@ -551,9 +662,14 @@ class MergeWpContentTest extends TestCase
             ],
         ]);
 
+        // files-pull records its rules' fingerprint on this call.
+        $pullClient = $this->makeClient();
+        $this->loadClientState($pullClient);
+        $pullClient->prepare_files_pull_options(['remap' => $pullRemap]);
+
         $client = $this->makeClient();
         $this->loadClientState($client);
-        $client->run_merge_wp_content(['from' => $from ?? $this->localWpContent]);
+        $client->run_merge_wp_content(['from' => $from ?? $this->localWpContent, 'remap' => $remap]);
     }
 
     private function writePulled(string $relative, string $contents): void
