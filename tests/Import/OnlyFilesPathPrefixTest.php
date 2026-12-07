@@ -733,9 +733,6 @@ class OnlyFilesPathPrefixTest extends TestCase
     {
         // ABSPATH resolves to shared core, whose parent holds no config.
         $c = $this->client(array(
-            'wp_detect' => array('roots' => array(
-                array('path' => '/srv/htdocs', 'wp_config_path' => '/srv/htdocs/wp-config.php'),
-            )),
             'database' => array('wp' => array(
                 'wp_config_path' => '/srv/htdocs/wp-config.php',
                 'paths_urls' => array('abspath' => '/wordpress/core/7.1.4'),
@@ -743,149 +740,35 @@ class OnlyFilesPathPrefixTest extends TestCase
         ));
         $this->call($c, 'prepare_files_pull_options', array(array('exclude' => array(':wp-config:')), false));
 
-        $this->assertSame(array('/srv/htdocs/wp-config.php'), $this->property($c, 'pull_excluded_files_with_path_prefixes'));
+        $this->assertFalse($this->call($c, 'is_selected_for_pulling', array('/srv/htdocs/wp-config.php', false, 'file')));
+        $this->assertTrue($this->call($c, 'is_selected_for_pulling', array('/srv/htdocs/wp-content/plugins/a/a.php', false, 'file')));
+        $this->assertTrue($this->call($c, 'is_selected_for_pulling', array('/wordpress/core/7.1.4/wp-load.php', false, 'file')));
     }
 
-    public function testWpConfigTheExporterReportsUsesTheWindowsPathFormat(): void
+    public function testWpConfigFailsWhenTheExporterReportsNoConfig(): void
     {
         $c = $this->client(array(
-            'path_format' => 'windows',
-            'database' => array('wp' => array(
-                'wp_config_path' => 'D:\\Sites\\example\\wp-config.php',
-                'paths_urls' => array('abspath' => 'D:\\Sites\\example\\wordpress'),
+            'wp_detect' => array('roots' => array(
+                array('path' => '/var/www/html', 'wp_config_path' => '/var/www/html/wp-config.php'),
             )),
+            'database' => array('wp' => array('paths_urls' => array('abspath' => '/var/www/html'))),
         ));
-        $this->call($c, 'prepare_files_pull_options', array(array('include' => array(':wp-config:')), false));
 
-        $this->assertSame(array('D:/Sites/example/wp-config.php'), $this->property($c, 'pull_only_files_with_path_prefixes'));
-        $this->assertTrue($this->call($c, 'is_selected_for_pulling', array('D:/Sites/example/wp-config.php', false, 'file')));
-    }
-
-    /**
-     * Preflight from an exporter that reports no wp-config.php path, with
-     * ABSPATH and the WordPress roots it walked.
-     *
-     * @param string $abspath     Source ABSPATH as WordPress reports it.
-     * @param array  $roots       Detected roots, each with `path` and `wp_config_path`.
-     * @param string $path_format Source path format.
-     */
-    private function withWpConfigRoots(string $abspath, array $roots, string $path_format = 'unix'): \ImportClient
-    {
-        return $this->client(array(
-            'path_format' => $path_format,
-            'wp_detect' => array('roots' => $roots),
-            'database' => array('wp' => array('paths_urls' => array('abspath' => $abspath))),
-        ));
-    }
-
-    public function testExcludingWpConfigOmitsOnlyTheConfigInAbspath(): void
-    {
-        $c = $this->withWpConfigRoots('/var/www/html/', array(
-            array('path' => '/var/www/html', 'wp_config_path' => '/var/www/html/wp-config.php'),
-        ));
-        $this->call($c, 'prepare_files_pull_options', array(array('exclude' => array(':wp-config:')), false));
-
-        $this->assertSame(array('/var/www/html/wp-config.php'), $this->property($c, 'pull_excluded_files_with_path_prefixes'));
-        foreach (array(true, false) as $is_next_remote_index_entry) {
-            $this->assertFalse($this->call($c, 'is_selected_for_pulling', array('/var/www/html/wp-config.php', $is_next_remote_index_entry, 'file')));
-            foreach (array('wp-config-sample.php', 'wp-config.php.bak', 'wp-load.php', 'wp-content/plugins/a/a.php') as $site_path) {
-                $this->assertTrue(
-                    $this->call($c, 'is_selected_for_pulling', array('/var/www/html/' . $site_path, $is_next_remote_index_entry, 'file')),
-                    $site_path
-                );
-            }
+        try {
+            $this->call($c, 'prepare_files_pull_options', array(array('exclude' => array(':wp-config:')), false));
+            $this->fail('Expected :wp-config: to fail without a reported config.');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString(':wp-config:', $e->getMessage());
+            $this->assertStringContainsString('did not report', $e->getMessage());
+            $this->assertStringContainsString('Update the Reprint plugin on the source', $e->getMessage());
+            $this->assertStringContainsString('--exclude', $e->getMessage());
         }
-    }
-
-    public function testWpConfigInAbspathWinsOverTheOneInItsParent(): void
-    {
-        $c = $this->withWpConfigRoots('/srv/site/wordpress', array(
-            array('path' => '/srv/site', 'wp_config_path' => '/srv/site/wp-config.php'),
-            array('path' => '/srv/site/wordpress', 'wp_config_path' => '/srv/site/wordpress/wp-config.php'),
-        ));
-        $this->call($c, 'prepare_files_pull_options', array(array('include' => array(':wp-config:')), false));
-
-        $this->assertSame(array('/srv/site/wordpress/wp-config.php'), $this->property($c, 'pull_only_files_with_path_prefixes'));
-        $this->assertTrue($this->call($c, 'is_selected_for_pulling', array('/srv/site/wordpress/wp-config.php', false, 'file')));
-        $this->assertFalse($this->call($c, 'is_selected_for_pulling', array('/srv/site/wp-config.php', false, 'file')));
-    }
-
-    /**
-     * WP Cloud keeps wp-config.php in the document root, one level above an
-     * ABSPATH that preflight may or may not have walked.
-     *
-     * @dataProvider abspathRootsWithoutWpConfig
-     * @param array $abspath_roots Roots preflight reports for ABSPATH itself.
-     */
-    public function testWpConfigFallsBackToTheParentOfAbspath(array $abspath_roots): void
-    {
-        $c = $this->withWpConfigRoots('/srv/htdocs/__wp__/', array_merge($abspath_roots, array(
-            array('path' => '/srv/htdocs', 'wp_config_path' => '/srv/htdocs/wp-config.php'),
-            // Another installation's config further up is not the site's.
-            array('path' => '/srv', 'wp_config_path' => '/srv/wp-config.php'),
-        )));
-        $this->call($c, 'prepare_files_pull_options', array(array('exclude' => array(':wp-config:')), false));
-
-        $this->assertSame(array('/srv/htdocs/wp-config.php'), $this->property($c, 'pull_excluded_files_with_path_prefixes'));
-        $this->assertFalse($this->call($c, 'is_selected_for_pulling', array('/srv/htdocs/wp-config.php', true, 'file')));
-        $this->assertTrue($this->call($c, 'is_selected_for_pulling', array('/srv/htdocs/__wp__/wp-load.php', true, 'file')));
-    }
-
-    /** @return array[] ABSPATH roots that hold no wp-config.php. */
-    public static function abspathRootsWithoutWpConfig(): array
-    {
-        return array(
-            'ABSPATH reported without wp-config.php' => array(array(
-                array('path' => '/srv/htdocs/__wp__', 'wp_config_path' => null),
-            )),
-            'ABSPATH not walked' => array(array()),
-        );
-    }
-
-    public function testWpConfigResolvesInTheWindowsPathFormat(): void
-    {
-        $c = $this->withWpConfigRoots(
-            'd:\\Sites\\example\\wordpress\\',
-            array(
-                array('path' => 'D:\\Sites\\example\\wordpress', 'wp_config_path' => null),
-                array('path' => 'D:\\Sites\\example', 'wp_config_path' => 'D:\\Sites\\example/wp-config.php'),
-            ),
-            'windows'
-        );
-        $this->call($c, 'prepare_files_pull_options', array(array('exclude' => array(':wp-config:')), false));
-
-        $this->assertSame(array('D:/Sites/example/wp-config.php'), $this->property($c, 'pull_excluded_files_with_path_prefixes'));
-        $this->assertFalse($this->call($c, 'is_selected_for_pulling', array('D:/Sites/example/wp-config.php', true, 'file')));
-        $this->assertTrue($this->call($c, 'is_selected_for_pulling', array('D:/Sites/example/wordpress/wp-load.php', true, 'file')));
-    }
-
-    public function testWpConfigFailsWhenPreflightReportsNoConfigWordPressWouldLoad(): void
-    {
-        $c = $this->withWpConfigRoots('/var/www/html', array(
-            array('path' => '/var/www/html', 'wp_config_path' => null),
-            array('path' => '/var', 'wp_config_path' => '/var/wp-config.php'),
-        ));
-
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage(
-            'Cannot resolve token ":wp-config:": preflight reports neither the wp-config.php WordPress loaded nor one in ABSPATH (/var/www/html) or its parent directory (/var/www).'
-        );
-        $this->call($c, 'prepare_files_pull_options', array(array('exclude' => array(':wp-config:')), false));
-    }
-
-    public function testWpConfigRequiresAbspathFromPreflight(): void
-    {
-        $c = $this->client(array('database' => array('wp' => array('paths_urls' => array('content_dir' => '/var/www/html/wp-content')))));
-
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('Cannot resolve token ":wp-config:": ABSPATH is not available in preflight data.');
-        $this->call($c, 'prepare_files_pull_options', array(array('exclude' => array(':wp-config:')), false));
     }
 
     public function testWpConfigMustBeTheWholeSource(): void
     {
-        $c = $this->withWpConfigRoots('/var/www/html', array(
-            array('path' => '/var/www/html', 'wp_config_path' => '/var/www/html/wp-config.php'),
+        $c = $this->client(array(
+            'database' => array('wp' => array('wp_config_path' => '/var/www/html/wp-config.php')),
         ));
 
         $this->expectException(\InvalidArgumentException::class);

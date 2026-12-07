@@ -949,43 +949,10 @@ class ImportClient
                 $this->get_state()->get('preflight.database.wp.wp_config_path')
             );
             if ($wp_config_path === null) {
-                // Older exporters always report null, and a current one does
-                // when it finds no included config. Then repeat wp-load.php's
-                // choice from the rest of preflight: ABSPATH/wp-config.php, or
-                // else the one in ABSPATH's parent. The WordPress roots list the
-                // searched directories that hold a wp-config.php; a directory
-                // preflight did not search counts as holding none. Unlike
-                // wp-load.php, this starts from ABSPATH with symlinks resolved,
-                // and it does not skip a parent that has wp-settings.php,
-                // because preflight does not report that file.
-                $abspath = $this->remote_path_tokens()["abspath"];
-                if ($abspath === null) {
-                    throw new InvalidArgumentException(
-                        "Cannot resolve token \":wp-config:\": ABSPATH is not available in preflight data. Run preflight first."
-                    );
-                }
-                // PHP's dirname() on Windows turns the Unix root into a backslash.
-                $parent_of_abspath = Utils::normalize_path(
-                    wp_join_unix_paths($abspath, ".."),
-                    $this->get_state()->remote_path_format()
+                throw new InvalidArgumentException(
+                    "Cannot resolve token \":wp-config:\": the source's Reprint server did not report the wp-config.php WordPress loaded. " .
+                        "Update the Reprint plugin on the source if it is older, or pass the config's absolute source path to --exclude or --include instead."
                 );
-                $directories_with_wp_config = [];
-                $roots = $this->get_state()->get('preflight.wp_detect.roots');
-                foreach (is_array($roots) ? $roots : [] as $root) {
-                    if (is_array($root) && $this->clean_preflight_path($root["wp_config_path"] ?? null) !== null) {
-                        $directories_with_wp_config[] = $this->clean_preflight_path($root["path"] ?? null);
-                    }
-                }
-                if (in_array($abspath, $directories_with_wp_config, true)) {
-                    $wp_config_path = wp_join_unix_paths($abspath, "wp-config.php");
-                } elseif (in_array($parent_of_abspath, $directories_with_wp_config, true)) {
-                    $wp_config_path = wp_join_unix_paths($parent_of_abspath, "wp-config.php");
-                } else {
-                    throw new InvalidArgumentException(
-                        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- CLI option error, not HTML.
-                        "Cannot resolve token \":wp-config:\": preflight reports neither the wp-config.php WordPress loaded nor one in ABSPATH ({$abspath}) or its parent directory ({$parent_of_abspath})."
-                    );
-                }
             }
             $with_wp_config_path = static function (array $raw_sources) use ($wp_config_path): array {
                 return array_map(
