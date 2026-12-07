@@ -472,6 +472,9 @@ final class WpCoreFilesPullTest extends TestCase {
         $this->assertDirectoryDoesNotExist($local . '/wordpress/core/7.0.8');
 
         $this->writeCore($this->source . '/wordpress/core/7.1.5', '7.1.5');
+        // The repointed links have the same length, so only their ctime,
+        // compared in whole seconds, tells the index that they changed.
+        sleep(1);
         $link_core_version('7.1.5');
         $this->pull(array('--abort'));
         $this->pull($arguments);
