@@ -45,7 +45,10 @@ require_once __DIR__ . '/class-file-index-diff-processor.php';
  * directory exists. The planner uses the paths preceding and following the
  * current position to decide whether a missing directory still has a head
  * descendant. When a whole directory disappeared, it emits the highest
- * missing directory instead of deleting every indexed descendant.
+ * missing directory instead of deleting every indexed descendant. A missing
+ * directory below an included root which holds an excluded root is not
+ * deleted whole; the highest missing path below it which holds no excluded
+ * root is deleted instead.
  *
  * An append-only file keeps that deletion active while later base entries are
  * descendants of it. A sibling such as `tree-other` may sort between `tree`
@@ -57,7 +60,10 @@ require_once __DIR__ . '/class-file-index-diff-processor.php';
  * Included and excluded roots use the same coordinates as the index paths. An
  * empty included root selects every relative path. A planned operation is
  * omitted when its path falls outside every included root or intersects an
- * excluded root. The index diff still consumes that path.
+ * excluded root. The index diff still consumes that path. A missing directory
+ * below an included root which contains an excluded root therefore yields
+ * deletions of its missing descendants that hold no excluded root, not
+ * a deletion of the directory itself.
  *
  * ## Traversal and resume
  *
@@ -352,9 +358,12 @@ final class FileSyncPatchPlanner
             // Find the highest patch-base directory without a patch-head
             // entry below it. Only the adjacent head entries can neighbor
             // each parent in byte order, so no index rescan is needed.
-            // Directories below it are missing too. A missing directory
-            // inside an included root which contains an excluded root cannot
-            // be deleted whole, so a lower missing directory is deleted.
+            // Paths below it are missing too. Deleting a missing directory
+            // inside an included root would delete an excluded root within
+            // it, so the highest missing path below that directory which
+            // holds no excluded root is deleted instead, which may be the
+            // deleted file itself. An included root itself is never skipped
+            // this way, so a missing included root still deletes nothing.
             $candidate_path_to_delete = $index_path;
             $index_path_components = wp_unix_path_segments($index_path);
             $candidate_path_components = [];
@@ -368,13 +377,25 @@ final class FileSyncPatchPlanner
                 $candidate_path = wp_join_unix_paths(
                     ...$candidate_path_components
                 );
+                $candidate_path_inside_included_root_holds_excluded_root =
+                    (
+                        in_array("", $this->included_index_path_roots, true)
+                        || Utils::path_is_descendant_of(
+                            $candidate_path,
+                            $this->included_index_path_roots
+                        )
+                    )
+                    && Utils::path_is_same_as_or_descendant_of(
+                        $this->excluded_index_path_roots,
+                        $candidate_path
+                    );
                 if (
                     !$this->patch_head_index_contains_path_or_descendant(
                         $candidate_path,
                         $this->index_diff->get_preceding_path_in_new_index(),
                         $this->index_diff->get_following_path_in_new_index()
                     )
-                    && !$this->path_inside_included_root_contains_excluded_root($candidate_path)
+                    && !$candidate_path_inside_included_root_holds_excluded_root
                 ) {
                     $candidate_path_to_delete = $candidate_path;
                     break;
@@ -787,34 +808,6 @@ final class FileSyncPatchPlanner
             }
         }
         return true;
-    }
-
-    /**
-     * Reports whether a directory below an included root holds an excluded root.
-     *
-     * An included root itself does not qualify, so a missing included root
-     * never turns into deletions of its separate children.
-     */
-    private function path_inside_included_root_contains_excluded_root(string $index_path): bool
-    {
-        $is_inside_included_root = false;
-        foreach ($this->included_index_path_roots as $included_index_path_root) {
-            if (
-                $included_index_path_root === ""
-                || Utils::path_is_descendant_of(
-                    $index_path,
-                    $included_index_path_root
-                )
-            ) {
-                $is_inside_included_root = true;
-                break;
-            }
-        }
-        return $is_inside_included_root
-            && Utils::path_is_same_as_or_descendant_of(
-                $this->excluded_index_path_roots,
-                $index_path
-            );
     }
 
     /** Rejects calls after close(). */
