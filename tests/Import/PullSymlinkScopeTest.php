@@ -400,6 +400,52 @@ final class PullSymlinkScopeTest extends TestCase
         }
     }
 
+    /**
+     * Preserve-local replaces an intermediate link only where an earlier pull recorded a link.
+     *
+     * The remote index holds entries before, between, and after the links, so
+     * one forward pass must still find each link's own record.
+     */
+    public function testPreserveLocalReplacesOnlyIntermediateLinksAnEarlierPullRecorded(): void
+    {
+        $files = $this->root . '/files';
+        file_put_contents($files . '/target', 'selected target');
+        file_put_contents($files . '/old-target', 'old target');
+        foreach (['b-recorded-link', 'd-unrecorded-link', 'f-recorded-directory', 'h-recorded-file'] as $name) {
+            symlink('old-target', $files . '/' . $name);
+        }
+        $client = $this->receive([], true, [
+            '/a-file' => 'file',
+            '/b-recorded-link' => 'link',
+            '/c-file' => 'file',
+            '/f-recorded-directory' => 'dir',
+            '/g-file' => 'file',
+            '/h-recorded-file' => 'file',
+            '/i-file' => 'file',
+        ]);
+        $client->get_state()->set_preflight_record([
+            'data' => ['wp_detect' => ['roots' => [['path' => '/']]]]],
+        );
+        $index_entries = [];
+        foreach (['b-recorded-link', 'd-unrecorded-link', 'f-recorded-directory', 'h-recorded-file'] as $name) {
+            $index_entries[] = ['path' => base64_encode('/' . $name), 'type' => 'link',
+                'target' => base64_encode('/target'), 'intermediate' => true];
+        }
+        $index_entries[] = ['path' => base64_encode('/target'), 'type' => 'file'];
+        file_put_contents($this->root . '/parts.json', json_encode([
+            ['headers' => ['X-Chunk-Type' => 'index_batch'], 'body' => json_encode($index_entries)],
+            ['headers' => ['X-Chunk-Type' => 'completion', 'X-Status' => 'complete']],
+        ]));
+        ( new \ReflectionMethod($client, 'fetch_next_remote_index') )->invoke($client);
+        ( new \ReflectionMethod($client, 'recreate_intermediate_symlinks') )->invoke($client);
+
+        $this->assertSame('selected target', file_get_contents($files . '/b-recorded-link'));
+        foreach (['d-unrecorded-link', 'f-recorded-directory', 'h-recorded-file'] as $name) {
+            $this->assertSame('old-target', readlink($files . '/' . $name), $name . ' must stay.');
+        }
+        $this->assertSame('old target', file_get_contents($files . '/old-target'));
+    }
+
     /** @return array<string, array{string, bool}> Local path type and preserve-local setting. */
     public static function intermediate_local_paths(): array
     {
@@ -561,6 +607,112 @@ final class PullSymlinkScopeTest extends TestCase
         $this->assertStringContainsString('PRESERVE-LOCAL', file_get_contents($this->root . '/state/audit.log'));
     }
 
+    /**
+     * Preserve-local replaces a link part's local entry only when an earlier pull recorded the path.
+     *
+     * The source may also send a link part nobody requested, so the recorded
+     * remote index entry, not the fetch list, decides whether Reprint wrote it.
+     * Only a link record counts: a file record says Reprint wrote a regular
+     * file, so a link there now came from someone else, and preserve-local
+     * records the directories it skips, including a local link to a directory.
+     *
+     * @dataProvider recorded_link_paths
+     * @param string $type Existing local path type.
+     * @param string|null $recorded_type Remote index type recorded for the link's remote path, or null.
+     */
+    public function testPreserveLocalReplacesOnlyEntriesAnEarlierPullRecorded(string $type, ?string $recorded_type): void
+    {
+        $files = $this->root . '/files';
+        file_put_contents($files . '/new-target', 'new target');
+        file_put_contents($files . '/old-target', 'old target');
+        $local_path = $files . '/plugin';
+        if ($type === 'link') {
+            symlink('old-target', $local_path);
+        } elseif ($type === 'dangling link') {
+            symlink('missing-target', $local_path);
+        } elseif ($type === 'file') {
+            file_put_contents($local_path, 'old target');
+        } else {
+            mkdir($local_path);
+            file_put_contents($local_path . '/local.txt', 'local');
+        }
+        $this->receive([
+            ['headers' => ['X-Chunk-Type' => 'symlink', 'X-Symlink-Path' => base64_encode('/plugin'),
+                'X-Symlink-Target' => base64_encode('new-target'), 'X-Symlink-Ctime' => '1234567890']],
+        ], true, $recorded_type === null ? [] : ['/plugin' => $recorded_type]);
+
+        // Only a Windows client may replace a regular file, its stand-in for a file link.
+        $replaced = $recorded_type === 'link' && in_array($type, ['link', 'dangling link'], true);
+        $this->assertSame($replaced || ( $type !== 'directory' && $type !== 'file' ), is_link($local_path));
+        if ($replaced) {
+            $this->assertSame('new-target', readlink($local_path));
+        } elseif ($type === 'directory') {
+            $this->assertSame('local', file_get_contents($local_path . '/local.txt'));
+        } elseif ($type === 'file') {
+            $this->assertSame('old target', file_get_contents($local_path));
+        } else {
+            $this->assertSame($type === 'link' ? 'old-target' : 'missing-target', readlink($local_path));
+        }
+        $this->assertSame('old target', file_get_contents($files . '/old-target'));
+        $this->assertSame(!$replaced, str_contains(file_get_contents($this->root . '/state/audit.log'), 'PRESERVE-LOCAL'));
+    }
+
+    /**
+     * An unchanged link an earlier pull created gets the source's new ctime and size recorded.
+     *
+     * Otherwise a link the source recreated with the same value, or one an
+     * older version recorded with size 0, looks changed on every later pull.
+     * A link no pull recorded stays unrecorded, so a host's link is never adopted.
+     *
+     * @dataProvider unchanged_link_records
+     * @param bool $recorded Whether an earlier pull recorded the link.
+     */
+    public function testPreserveLocalRecordsTheSourceStateOfUnchangedLinksAnEarlierPullCreated(bool $recorded): void
+    {
+        $files = $this->root . '/files';
+        file_put_contents($files . '/target', 'target');
+        symlink('target', $files . '/plugin');
+        $client = $this->receive([
+            ['headers' => ['X-Chunk-Type' => 'symlink', 'X-Symlink-Path' => base64_encode('/plugin'),
+                'X-Symlink-Target' => base64_encode('target'), 'X-Symlink-Ctime' => '1234567890']],
+        ], true, $recorded ? ['/plugin' => 'link'] : []);
+
+        $this->assertSame('target', readlink($files . '/plugin'));
+        $remote_index_file = $client->pull_state_directory . '/remote-index.jsonl';
+        $remote_index_entries = array_map(
+            static function (string $line): array {
+                return json_decode($line, true);
+            },
+            is_file($remote_index_file) ? file($remote_index_file, FILE_IGNORE_NEW_LINES) : []
+        );
+        if ($recorded) {
+            $this->assertSame([[
+                'path' => base64_encode('/plugin'), 'ctime' => 1234567890, 'size' => strlen('target'), 'type' => 'link',
+            ]], $remote_index_entries);
+        } else {
+            $this->assertSame([], $remote_index_entries, 'A link no pull recorded must not be adopted.');
+        }
+    }
+
+    /** @return array<string,array{bool}> Whether an earlier pull recorded the unchanged link. */
+    public static function unchanged_link_records(): array
+    {
+        return ['recorded' => [true], 'not recorded' => [false]];
+    }
+
+    /** @return array<string,array{string,string|null}> Existing local path type and the recorded remote type. */
+    public static function recorded_link_paths(): array
+    {
+        $cases = [];
+        foreach (['link', 'dangling link', 'file', 'directory'] as $type) {
+            $cases[$type . ' recorded as link'] = [$type, 'link'];
+            $cases[$type . ' recorded as file'] = [$type, 'file'];
+            $cases[$type . ' recorded as directory'] = [$type, 'dir'];
+            $cases[$type . ' not recorded'] = [$type, null];
+        }
+        return $cases;
+    }
+
     /** @return array<string,array{string,string}> Existing path type and trailing separators. */
     public static function preserved_link_paths(): array
     {
@@ -582,14 +734,20 @@ final class PullSymlinkScopeTest extends TestCase
      *     @type string $body Optional part bytes.
      * }
      * @param bool $preserve Whether this pull keeps existing hosting paths.
+     * @param array<string,string> $recorded_remote_paths Sorted remote paths an earlier pull recorded, mapped to their remote index types.
      * @return \ImportClient Client retaining the saved file-fetch state.
      * @phpstan-param list<array{headers:array<string,string>,body?:string}> $parts
      */
-    private function receive(array $parts, bool $preserve = false): \ImportClient
+    private function receive(array $parts, bool $preserve = false, array $recorded_remote_paths = []): \ImportClient
     {
         $parts[] = ['headers' => ['X-Chunk-Type' => 'completion', 'X-Status' => 'complete']];
         file_put_contents($this->root . '/parts.json', json_encode($parts));
         $client = new \ImportClient($this->url, $this->root . '/state', $this->root . '/files', ['allow_http' => true]);
+        foreach ($recorded_remote_paths as $recorded_remote_path => $recorded_type) {
+            file_put_contents($client->pull_state_directory . '/remote-index.jsonl', json_encode([
+                'path' => base64_encode($recorded_remote_path), 'ctime' => 1234567000, 'size' => 0, 'type' => $recorded_type,
+            ]) . "\n", FILE_APPEND);
+        }
         ( new \ReflectionMethod($client, 'initialize_credential') )->invoke($client, true, ['secret' => 'test-secret']);
         if ($preserve) {
             ( new \ReflectionProperty($client, 'fs_root_nonempty_behavior') )->setValue($client, 'preserve-local');

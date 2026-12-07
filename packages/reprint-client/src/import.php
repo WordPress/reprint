@@ -5376,184 +5376,204 @@ class ImportClient
         if (!$next_remote_index_file_handle) {
             return;
         }
-
+        // Both indexes are sorted by path, so one forward reader over the
+        // remote index answers "did an earlier pull record this link?" for
+        // every intermediate link in a single pass.
+        $remote_index_reader = new RemoteIndexReader($this->remote_index_file, $this->get_state()->remote_path_format());
         $created = 0;
-        while (($next_remote_index_json_line = fgets($next_remote_index_file_handle)) !== false) {
-            $next_remote_index_entry = json_decode($next_remote_index_json_line, true);
-            if (!is_array($next_remote_index_entry)) {
-                continue;
-            }
-            if (($next_remote_index_entry["type"] ?? "") !== "link") {
-                continue;
-            }
-            if (empty($next_remote_index_entry["intermediate"])) {
-                continue;
-            }
-            $symlink_target_encoded = $next_remote_index_entry["target"] ?? null;
-            if (!is_string($symlink_target_encoded) || $symlink_target_encoded === "") {
-                continue;
-            }
-            $path_encoded = $next_remote_index_entry["path"] ?? null;
-            if (!is_string($path_encoded) || $path_encoded === "") {
-                continue;
-            }
+        try {
+            $remote_index_reader->open();
+            $remote_index_entry = $remote_index_reader->next_entry();
 
-            /**
-             * base64_decode second parameter is a `strict` flag. It rejects the entire
-             * input if it contains any bytes that are not produced by base64_encode().
-             *
-             * @see https://www.php.net/base64_decode
-             */
-            $remote_absolute_path = base64_decode($path_encoded, true);
-            $symlink_target = base64_decode($symlink_target_encoded, true);
-            if (
-                $remote_absolute_path === false ||
-                $remote_absolute_path === "" ||
-                $symlink_target === false ||
-                $symlink_target === ""
-            ) {
-                continue;
-            }
+            while (($next_remote_index_json_line = fgets($next_remote_index_file_handle)) !== false) {
+                $next_remote_index_entry = json_decode($next_remote_index_json_line, true);
+                if (!is_array($next_remote_index_entry)) {
+                    continue;
+                }
+                if (($next_remote_index_entry["type"] ?? "") !== "link") {
+                    continue;
+                }
+                if (empty($next_remote_index_entry["intermediate"])) {
+                    continue;
+                }
+                $symlink_target_encoded = $next_remote_index_entry["target"] ?? null;
+                if (!is_string($symlink_target_encoded) || $symlink_target_encoded === "") {
+                    continue;
+                }
+                $path_encoded = $next_remote_index_entry["path"] ?? null;
+                if (!is_string($path_encoded) || $path_encoded === "") {
+                    continue;
+                }
 
-            if (!$this->is_selected_for_pulling($remote_absolute_path, true, "link")) {
-                $this->audit_log(
-                    "INTERMEDIATE SYMLINK SKIP: {$remote_absolute_path} is excluded from this pull",
-                    false,
-                );
-                continue;
-            }
+                /**
+                 * base64_decode second parameter is a `strict` flag. It rejects the entire
+                 * input if it contains any bytes that are not produced by base64_encode().
+                 *
+                 * @see https://www.php.net/base64_decode
+                 */
+                $remote_absolute_path = base64_decode($path_encoded, true);
+                $symlink_target = base64_decode($symlink_target_encoded, true);
+                if (
+                    $remote_absolute_path === false ||
+                    $remote_absolute_path === "" ||
+                    $symlink_target === false ||
+                    $symlink_target === ""
+                ) {
+                    continue;
+                }
 
-            try {
-                $local_absolute_path = $this->path_mapper()->remote_path_to_local_path(
-                    $remote_absolute_path
-                );
-            } catch (RuntimeException $e) {
-                $this->audit_log(
-                    "INTERMEDIATE SYMLINK SKIP: invalid path {$remote_absolute_path}: " . $e->getMessage(),
-                    true,
-                );
-                continue;
-            }
+                if (!$this->is_selected_for_pulling($remote_absolute_path, true, "link")) {
+                    $this->audit_log(
+                        "INTERMEDIATE SYMLINK SKIP: {$remote_absolute_path} is excluded from this pull",
+                        false,
+                    );
+                    continue;
+                }
 
-            $remote_absolute_target = Utils::resolve_symlink_target_path(
-                $remote_absolute_path,
-                $symlink_target,
-                $this->get_state()->remote_path_format()
-            );
-
-            // Repoint through the same seam regular symlink chunks use, so the
-            // link targets wherever the content actually landed (filesystem root,
-            // remapped, or placed under the local followed symlinks root) instead of the raw source spelling.
-            $symlink_target = $this->rewrite_symlink_target_for_local_filesystem(
-                $remote_absolute_path,
-                $local_absolute_path,
-                $symlink_target
-            );
-
-            // Validate that the symlink target doesn't escape the filesystem root.
-            $root = $this->filesystem_root;
-            try {
-                // An in-root target does not mean the link's parent is in-root.
-                // A local alias can point out to a shared directory and back in.
-                $this->assert_local_path_within_root(dirname($local_absolute_path));
-                $this->assert_symlink_target_within_root(
-                    dirname($local_absolute_path),
-                    $symlink_target,
-                    $root
-                );
-            } catch (RuntimeException $e) {
-                $this->audit_log(
-                    "INTERMEDIATE SYMLINK SKIP: " . $e->getMessage(),
-                    true,
-                );
-                continue;
-            }
-
-            // Excluding the plugin link can leave intermediate entries without
-            // the target subtree. A target below an earlier intermediate link
-            // can still exist locally under an alias absent from the index.
-            $local_absolute_target = Utils::resolve_symlink_target_path(
-                $local_absolute_path,
-                $symlink_target,
-                Utils::native_path_format()
-            );
-            if (
-                !$this->next_remote_index_contains_remote_absolute_path_prefix($remote_absolute_target)
-                && !file_exists($local_absolute_target)
-            ) {
-                $this->audit_log(
-                    "INTERMEDIATE SYMLINK SKIP: {$remote_absolute_path} target was not downloaded: {$remote_absolute_target}",
-                    false,
-                );
-                continue;
-            }
-
-            // Already correct — skip
-            if (LocalLink::has_value($local_absolute_path, $symlink_target)) {
-                continue;
-            }
-
-            // These links are recreated after file fetching, outside its
-            // preserve-local checks. Apply the same rule before changing paths.
-            $skip_reason = $this->should_skip_for_preserve_local($remote_absolute_path);
-            if ($skip_reason !== null) {
-                $this->audit_log($skip_reason, true);
-                $this->emit_skip_progress($remote_absolute_path);
-                continue;
-            }
-
-            // Create parent directory
-            $parent = dirname($local_absolute_path);
-            if (!is_dir($parent)) {
                 try {
-                    $this->create_directory_if_missing($parent);
+                    $local_absolute_path = $this->path_mapper()->remote_path_to_local_path(
+                        $remote_absolute_path
+                    );
                 } catch (RuntimeException $e) {
                     $this->audit_log(
-                        "INTERMEDIATE SYMLINK SKIP: failed to prepare parent for {$remote_absolute_path}: " .
-                            $e->getMessage(),
+                        "INTERMEDIATE SYMLINK SKIP: invalid path {$remote_absolute_path}: " . $e->getMessage(),
                         true,
                     );
                     continue;
                 }
-            }
 
-            // Remove stale symlink if present
-            if (LocalLink::is_link($local_absolute_path)) {
-                Utils::remove_symlink($local_absolute_path);
-            }
-
-            // Don't overwrite a real directory — that shouldn't exist for
-            // an intermediate symlink path, and if it does something else
-            // is wrong.
-            if (file_exists($local_absolute_path)) {
-                $this->audit_log(
-                    "INTERMEDIATE SYMLINK SKIP: {$remote_absolute_path} already exists as a real file/dir",
-                    true,
-                );
-                continue;
-            }
-
-            if (LocalLink::create_symlink($symlink_target, $local_absolute_path)) {
-                $created++;
-                $this->pull_index_journal->record_remote_upsert(
+                $remote_absolute_target = Utils::resolve_symlink_target_path(
                     $remote_absolute_path,
-                    (int) ($next_remote_index_entry["ctime"] ?? 0),
-                    (int) ($next_remote_index_entry["size"] ?? 0),
-                    "link",
-                    $local_absolute_path
+                    $symlink_target,
+                    $this->get_state()->remote_path_format()
                 );
-                $this->audit_log(
-                    "INTERMEDIATE SYMLINK: {$remote_absolute_path} -> {$symlink_target}",
-                    false,
+
+                // Repoint through the same seam regular symlink chunks use, so the
+                // link targets wherever the content actually landed (filesystem root,
+                // remapped, or placed under the local followed symlinks root) instead of the raw source spelling.
+                $symlink_target = $this->rewrite_symlink_target_for_local_filesystem(
+                    $remote_absolute_path,
+                    $local_absolute_path,
+                    $symlink_target
                 );
-            } else {
-                $this->audit_log(
-                    "Failed to create intermediate symlink: {$remote_absolute_path} -> {$symlink_target}",
-                    true,
+
+                // Validate that the symlink target doesn't escape the filesystem root.
+                $root = $this->filesystem_root;
+                try {
+                    // An in-root target does not mean the link's parent is in-root.
+                    // A local alias can point out to a shared directory and back in.
+                    $this->assert_local_path_within_root(dirname($local_absolute_path));
+                    $this->assert_symlink_target_within_root(
+                        dirname($local_absolute_path),
+                        $symlink_target,
+                        $root
+                    );
+                } catch (RuntimeException $e) {
+                    $this->audit_log(
+                        "INTERMEDIATE SYMLINK SKIP: " . $e->getMessage(),
+                        true,
+                    );
+                    continue;
+                }
+
+                // Excluding the plugin link can leave intermediate entries without
+                // the target subtree. A target below an earlier intermediate link
+                // can still exist locally under an alias absent from the index.
+                $local_absolute_target = Utils::resolve_symlink_target_path(
+                    $local_absolute_path,
+                    $symlink_target,
+                    Utils::native_path_format()
                 );
+                if (
+                    !$this->next_remote_index_contains_remote_absolute_path_prefix($remote_absolute_target)
+                    && !file_exists($local_absolute_target)
+                ) {
+                    $this->audit_log(
+                        "INTERMEDIATE SYMLINK SKIP: {$remote_absolute_path} target was not downloaded: {$remote_absolute_target}",
+                        false,
+                    );
+                    continue;
+                }
+
+                // Already correct — skip
+                if (LocalLink::has_value($local_absolute_path, $symlink_target)) {
+                    continue;
+                }
+
+                // These links are recreated after file fetching, outside its
+                // preserve-local checks. Apply the same rule before changing paths:
+                // a link where an earlier pull recorded a link is one Reprint created.
+                while ($remote_index_entry !== null && strcmp($remote_index_entry["path"], $remote_absolute_path) < 0) {
+                    $remote_index_entry = $remote_index_reader->next_entry();
+                }
+                $replaces_recorded_link = $this->fs_root_nonempty_behavior === 'preserve-local'
+                    && LocalLink::is_link($local_absolute_path)
+                    && !$this->path_traverses_symlink(dirname($local_absolute_path))
+                    && $remote_index_entry !== null
+                    && $remote_index_entry["path"] === $remote_absolute_path
+                    && $remote_index_entry["type"] === "link";
+                $skip_reason = $replaces_recorded_link ? null : $this->should_skip_for_preserve_local($remote_absolute_path);
+                if ($skip_reason !== null) {
+                    $this->audit_log($skip_reason, true);
+                    $this->emit_skip_progress($remote_absolute_path);
+                    continue;
+                }
+
+                // Create parent directory
+                $parent = dirname($local_absolute_path);
+                if (!is_dir($parent)) {
+                    try {
+                        $this->create_directory_if_missing($parent);
+                    } catch (RuntimeException $e) {
+                        $this->audit_log(
+                            "INTERMEDIATE SYMLINK SKIP: failed to prepare parent for {$remote_absolute_path}: " .
+                                $e->getMessage(),
+                            true,
+                        );
+                        continue;
+                    }
+                }
+
+                // Remove stale symlink if present
+                if (LocalLink::is_link($local_absolute_path)) {
+                    Utils::remove_symlink($local_absolute_path);
+                }
+
+                // Don't overwrite a real directory — that shouldn't exist for
+                // an intermediate symlink path, and if it does something else
+                // is wrong.
+                if (file_exists($local_absolute_path)) {
+                    $this->audit_log(
+                        "INTERMEDIATE SYMLINK SKIP: {$remote_absolute_path} already exists as a real file/dir",
+                        true,
+                    );
+                    continue;
+                }
+
+                if (LocalLink::create_symlink($symlink_target, $local_absolute_path)) {
+                    $created++;
+                    $this->pull_index_journal->record_remote_upsert(
+                        $remote_absolute_path,
+                        (int) ($next_remote_index_entry["ctime"] ?? 0),
+                        (int) ($next_remote_index_entry["size"] ?? 0),
+                        "link",
+                        $local_absolute_path
+                    );
+                    $this->audit_log(
+                        "INTERMEDIATE SYMLINK: {$remote_absolute_path} -> {$symlink_target}",
+                        false,
+                    );
+                } else {
+                    $this->audit_log(
+                        "Failed to create intermediate symlink: {$remote_absolute_path} -> {$symlink_target}",
+                        true,
+                    );
+                }
             }
+        } finally {
+            fclose($next_remote_index_file_handle);
+            $remote_index_reader->close();
         }
-        fclose($next_remote_index_file_handle);
 
         if ($created > 0) {
             $this->audit_log(
@@ -12072,6 +12092,39 @@ class ImportClient
     }
 
     /**
+     * Checks whether pull/remote-index.jsonl records a link that an earlier pull wrote at a remote path.
+     *
+     * The pull journal records a link only after creating it locally (or,
+     * on Windows without the symlink privilege, its junction or file copy),
+     * so such a record means Reprint created the local entry. A file record
+     * does not cover a local link someone else put there since, and a
+     * directory skipped by preserve-local is recorded too. Scans the
+     * path-sorted index up to the first later path. handle_symlink_chunk()
+     * calls it only for a link whose local value differs from the source;
+     * recreate_intermediate_symlinks() walks the remote index alongside the
+     * next remote index instead.
+     */
+    private function remote_index_records_pulled_link(string $remote_absolute_path): bool
+    {
+        $remote_index_reader = new RemoteIndexReader($this->remote_index_file, $this->get_state()->remote_path_format());
+        try {
+            $remote_index_reader->open();
+            while (true) {
+                $remote_index_entry = $remote_index_reader->next_entry();
+                if ($remote_index_entry === null) {
+                    return false;
+                }
+                $path_comparison = strcmp($remote_index_entry["path"], $remote_absolute_path);
+                if ($path_comparison >= 0) {
+                    return $path_comparison === 0 && $remote_index_entry["type"] === "link";
+                }
+            }
+        } finally {
+            $remote_index_reader->close();
+        }
+    }
+
+    /**
      * Checks whether the next remote index contains a selected remote absolute path
      * or one of its selected descendants. Runs a memoized O(N) scan of pull/remote-index.next.jsonl.
      */
@@ -13519,15 +13572,45 @@ class ImportClient
             $target,
         );
 
-        // In preserve-local mode, if something already exists at the symlink
-        // path, keep it — whether it's a file, directory, or another symlink.
-        // Also skip if any parent component is a symlink — we never create
-        // new content through symlinked directories.
+        // In preserve-local mode, keep whatever already exists at the symlink
+        // path unless it is a link where an earlier pull recorded a link: then
+        // it is one Reprint wrote, and it follows the source like a changed
+        // file does. On Windows a file copy may stand in for a file link, so
+        // a regular file counts there too; directories never count. The
+        // remote index, not the fetch list, decides, because the source may
+        // send a part nobody requested. Also skip if any parent component is
+        // a symlink — we never create new content through symlinked
+        // directories.
         if ($this->fs_root_nonempty_behavior === 'preserve-local') {
             if (file_exists($local_absolute_path) || LocalLink::is_link($local_absolute_path)) {
-                $this->audit_log("PRESERVE-LOCAL skip symlink (path exists): {$path} -> {$target}", true);
-                $this->emit_skip_progress($path);
-                return;
+                if (LocalLink::has_value($local_absolute_path, $target_for_local)) {
+                    // A link an earlier pull created still records the
+                    // source's old ctime, or size 0 from older versions, so
+                    // record the source's current ctime and lstat() size (the
+                    // length of the value) or the next pull fetches it again.
+                    // A link no pull recorded is never adopted this way.
+                    if ($ctime > 0 && $this->remote_index_records_pulled_link($path)) {
+                        $this->pull_index_journal->record_remote_upsert($path, $ctime, strlen($target), "link", $local_absolute_path);
+                        $this->audit_log("Symlink unchanged: {$path} -> {$target_for_local}", false);
+                        $this->output_progress([
+                            "type" => "symlink",
+                            "path" => $path,
+                            "target" => $target_for_local,
+                            "message" => "Symlink: {$path} -> {$target}",
+                        ]);
+                        return;
+                    }
+                    $this->audit_log("PRESERVE-LOCAL skip symlink (unchanged): {$path} -> {$target}", false);
+                    $this->emit_skip_progress($path);
+                    return;
+                }
+                $local_path_may_be_pulled_link = LocalLink::is_link($local_absolute_path)
+                    || ( Utils::native_path_format() === 'windows' && is_file($local_absolute_path) );
+                if (!$local_path_may_be_pulled_link || !$this->remote_index_records_pulled_link($path)) {
+                    $this->audit_log("PRESERVE-LOCAL skip symlink (path exists): {$path} -> {$target}", true);
+                    $this->emit_skip_progress($path);
+                    return;
+                }
             }
             if ($this->path_traverses_symlink(dirname($local_absolute_path))) {
                 $this->audit_log("PRESERVE-LOCAL skip symlink (symlink in path): {$path} -> {$target}", true);

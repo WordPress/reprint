@@ -434,6 +434,70 @@ final class UnixSymlinkPathTest extends TestCase {
         return [['latest'], ['version'], ['version/plugin.php']];
     }
 
+    /**
+     * Preserve-local updates links an earlier pull created, and keeps links it did not.
+     *
+     * A host-managed plugin moves from one version directory to another on the
+     * source. The pulled link must follow it on the next delta pull, whether the
+     * source changes the link the site selects (`regular`) or a link inside the
+     * followed target path (`intermediate`, like WP Cloud's `latest`). A link that
+     * was already in the filesystem root before the first pull stays untouched.
+     *
+     * @dataProvider own_link_kinds
+     * @param string $kind Which source link changes: `regular` or `intermediate`.
+     */
+    public function testPreserveLocalUpdatesLinksAnEarlierPullCreated(string $kind): void
+    {
+        $versions = $this->root . '/shared/akismet';
+        foreach (['5.3', '5.4'] as $version) {
+            mkdir($versions . '/' . $version, 0700, true);
+            file_put_contents($versions . '/' . $version . '/akismet.php', 'Akismet ' . $version);
+        }
+        mkdir($this->source . '/plugins', 0700, true);
+        mkdir($this->source . '/drop-ins', 0700, true);
+        file_put_contents($this->source . '/drop-ins/remote-cache.php', 'remote cache');
+        symlink('../drop-ins/remote-cache.php', $this->source . '/plugins/object-cache.php');
+        $changing_link = $kind === 'regular' ? $this->source . '/plugins/akismet' : $versions . '/latest';
+        if ($kind === 'regular') {
+            symlink($versions . '/5.3', $changing_link);
+        } else {
+            symlink('5.3', $changing_link);
+            symlink($versions . '/latest', $this->source . '/plugins/akismet');
+        }
+        $this->assertSame('Akismet 5.3', file_get_contents($this->source . '/plugins/akismet/akismet.php'));
+
+        $files = $this->root . '/files';
+        mkdir($files . '/site/plugins', 0700, true);
+        file_put_contents($files . '/site/plugins/local-cache.php', 'local cache');
+        symlink('local-cache.php', $files . '/site/plugins/object-cache.php');
+
+        $arguments = ['--include=' . $this->source, '--on-fs-root-nonempty=preserve-local',
+            '--remap', $this->source, ':fs-root:/site', '--remap', $this->root . '/shared', ':fs-root:/shared'];
+        $local_plugin = $files . '/site/plugins/akismet';
+        $local_changing_link = $kind === 'regular' ? $local_plugin : $files . '/shared/akismet/latest';
+        $this->pull_files($arguments);
+        $this->assertSame('Akismet 5.3', file_get_contents($local_plugin . '/akismet.php'));
+
+        // The index compares a link's ctime in whole seconds.
+        sleep(1);
+        unlink($changing_link);
+        symlink($kind === 'regular' ? $versions . '/5.4' : '5.4', $changing_link);
+        $this->pull_files(array_merge($arguments, ['--abort']));
+        $this->pull_files($arguments);
+
+        $this->assertSame($kind === 'regular' ? '../../shared/akismet/5.4' : '5.4', readlink($local_changing_link));
+        $this->assertSame('Akismet 5.4', file_get_contents($local_plugin . '/akismet.php'));
+        $this->assertSame('local-cache.php', readlink($files . '/site/plugins/object-cache.php'),
+            'A link that was in the filesystem root before the first pull must stay.');
+        $this->assertSame('remote cache', file_get_contents($files . '/site/drop-ins/remote-cache.php'));
+    }
+
+    /** @return array[] Which source link changes between the two pulls. */
+    public static function own_link_kinds(): array
+    {
+        return ['regular link' => ['regular'], 'intermediate link' => ['intermediate']];
+    }
+
     /** An empty source directory can map directly onto the existing filesystem root. */
     public function testEmptyDirectoryCanMapToTheFilesystemRoot(): void
     {

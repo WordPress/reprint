@@ -288,6 +288,9 @@
     },
     "recover": {
       "port": 8182
+    },
+    "preserve-local-own-links": {
+      "port": 8198
     }
   }
 }
