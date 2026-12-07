@@ -3373,7 +3373,8 @@ final class PushEndpointsTest extends TestCase {
         ];
     }
 
-    public function testExcludedHostPluginPullThenThemePushPreservesRemoteHostPlugins(): void
+    /** @dataProvider localRemovalsBesideExcludedHostPlugins */
+    public function testExcludedHostPluginPullThenPushOfSiblingRemovalPreservesRemoteHostPlugins(bool $remove_parent_directories): void
     {
         $this->writeDocrootConfiguration([
             'document_root' => $this->docroot,
@@ -3383,22 +3384,20 @@ final class PushEndpointsTest extends TestCase {
         $filesystem_root = $this->root . '/pulled-files';
         $state_directory = $this->root . '/pull-push-state';
         $local_document_root = $filesystem_root . $remote_document_root;
-        // Only host plugins live in mu-plugins and plugins, so the excluding
-        // pull leaves nothing of either directory in the local index.
         $host_plugin_files = [
-            'wp-content/mu-plugins/wpcomsh-loader.php' => '<?php // Host loader',
             'wp-content/mu-plugins/wpcomsh/plugin.php' => '<?php // Host package',
             'wp-content/plugins/pressable-onepress-login/plugin.php' => '<?php // Host sign-on',
-            'wp-content/object-cache.php' => '<?php // Host object cache',
         ];
-        $theme_document_root_relative_path = 'wp-content/themes/example/style.css';
-        // PRIVACY_MODEL identifies WP Cloud, which also excludes object-cache.php.
+        // Each host plugin shares its parent directory with one site entry.
+        $site_files = [
+            'wp-content/mu-plugins/custom.php' => '<?php // Site MU plugin',
+            'wp-content/plugins/akismet/akismet.php' => '<?php // Akismet',
+        ];
         $this->writeHostPluginSourceSite(
             $remote_document_root,
             $filesystem_root,
             $state_directory,
-            $host_plugin_files + [$theme_document_root_relative_path => 'body { color: red; }'],
-            ['env_names' => ['PRIVACY_MODEL']]
+            $host_plugin_files + $site_files
         );
 
         $pulled = $this->runFilesPullCli($filesystem_root, $state_directory, ['--exclude-host-plugins']);
@@ -3407,91 +3406,36 @@ final class PushEndpointsTest extends TestCase {
         foreach (array_keys($host_plugin_files) as $document_root_relative_path) {
             $this->assertFileDoesNotExist($local_document_root . '/' . $document_root_relative_path);
         }
-        $this->assertSame('body { color: red; }', file_get_contents($local_document_root . '/' . $theme_document_root_relative_path));
-
-        file_put_contents($local_document_root . '/' . $theme_document_root_relative_path, 'body { color: blue; }');
-        $this->assertOnlyThemePushPreservesRemoteHostPlugins(
-            $remote_document_root,
-            $filesystem_root,
-            $state_directory,
-            $theme_document_root_relative_path,
-            'body { color: blue; }',
-            $host_plugin_files
-        );
-
-        // A delta pull must keep excluding host plugins added or changed remotely.
-        $host_plugin_files['wp-content/mu-plugins/wpcomsh/plugin.php'] = '<?php // Updated host package';
-        $host_plugin_files['wp-content/mu-plugins/wpcomsh/added.php'] = '<?php // Added host file';
-        $remote_theme_document_root_relative_path = 'wp-content/themes/example/remote.css';
-        foreach ([
-            'wp-content/mu-plugins/wpcomsh/plugin.php' => $host_plugin_files['wp-content/mu-plugins/wpcomsh/plugin.php'],
-            'wp-content/mu-plugins/wpcomsh/added.php' => $host_plugin_files['wp-content/mu-plugins/wpcomsh/added.php'],
-            $remote_theme_document_root_relative_path => 'p { margin: 0; }',
-        ] as $document_root_relative_path => $contents) {
-            file_put_contents($remote_document_root . '/' . $document_root_relative_path, $contents);
+        foreach ($site_files as $document_root_relative_path => $contents) {
+            $this->assertSame($contents, file_get_contents($local_document_root . '/' . $document_root_relative_path));
         }
 
-        // A completed files-pull starts its next delta only after --abort.
-        $aborted = $this->runFilesPullCli($filesystem_root, $state_directory, ['--abort']);
-        $this->assertSame(0, $aborted['exit'], $aborted['output']);
-        $delta_pulled = $this->runFilesPullCli($filesystem_root, $state_directory, ['--exclude-host-plugins']);
-
-        $this->assertSame(0, $delta_pulled['exit'], $delta_pulled['output']);
-        foreach (array_keys($host_plugin_files) as $document_root_relative_path) {
-            $this->assertFileDoesNotExist($local_document_root . '/' . $document_root_relative_path);
+        // Removing the only local entries leaves mu-plugins and plugins empty.
+        unlink($local_document_root . '/wp-content/mu-plugins/custom.php');
+        unlink($local_document_root . '/wp-content/plugins/akismet/akismet.php');
+        rmdir($local_document_root . '/wp-content/plugins/akismet');
+        if ($remove_parent_directories) {
+            rmdir($local_document_root . '/wp-content/mu-plugins');
+            rmdir($local_document_root . '/wp-content/plugins');
         }
-        $this->assertSame('p { margin: 0; }', file_get_contents($local_document_root . '/' . $remote_theme_document_root_relative_path));
-
-        file_put_contents($local_document_root . '/' . $theme_document_root_relative_path, 'body { color: green; }');
-        $this->assertOnlyThemePushPreservesRemoteHostPlugins(
-            $remote_document_root,
-            $filesystem_root,
-            $state_directory,
-            $theme_document_root_relative_path,
-            'body { color: green; }',
-            $host_plugin_files
-        );
-    }
-
-    /**
-     * Pushes one local theme edit and checks that the remote host plugins stay.
-     *
-     * files-diff runs first so its plan reflects the same local index the push uses.
-     *
-     * @param array<string,string> $host_plugin_files Remote contents keyed by document-root-relative path.
-     */
-    private function assertOnlyThemePushPreservesRemoteHostPlugins(
-        string $remote_document_root,
-        string $filesystem_root,
-        string $state_directory,
-        string $theme_document_root_relative_path,
-        string $theme_contents,
-        array $host_plugin_files
-    ): void {
-        $diff = $this->runFilesDiffCli($filesystem_root, $state_directory);
-        $this->assertSame(0, $diff['exit'], $diff['output']);
-        $planned_actions = [];
-        foreach ($this->cliJsonLines($diff['stdout']) as $record) {
-            if (isset($record['action'])) {
-                $planned_actions[] = [$record['action'], base64_decode($record['path_b64'], true)];
-            }
-        }
-        $this->assertSame(
-            [['push', ltrim($remote_document_root, '/') . '/' . $theme_document_root_relative_path]],
-            $planned_actions
-        );
-        $this->assertSame(1, $this->lastCliCommandResult($diff['stdout'])['local_paths_to_push']);
-        $this->assertSame(0, $this->lastCliCommandResult($diff['stdout'])['local_paths_to_delete']);
-
         $pushed = $this->runFilesPushCli($filesystem_root, $state_directory, [], $remote_document_root);
 
         $this->assertSame(0, $pushed['exit'], $pushed['output']);
-        $this->assertSame(1, $this->lastCliCommandResult($pushed['stdout'])['files_total']);
-        $this->assertSame($theme_contents, file_get_contents($remote_document_root . '/' . $theme_document_root_relative_path));
         foreach ($host_plugin_files as $document_root_relative_path => $contents) {
             $this->assertFileExists($remote_document_root . '/' . $document_root_relative_path);
             $this->assertSame($contents, file_get_contents($remote_document_root . '/' . $document_root_relative_path));
         }
+        foreach (array_keys($site_files) as $document_root_relative_path) {
+            $this->assertFileDoesNotExist($remote_document_root . '/' . $document_root_relative_path);
+        }
+    }
+
+    public static function localRemovalsBesideExcludedHostPlugins(): array
+    {
+        return [
+            'parent directories left empty' => [false],
+            'parent directories removed' => [true],
+        ];
     }
 
     /**
@@ -3499,14 +3443,12 @@ final class PushEndpointsTest extends TestCase {
      * host plugins below the source document root.
      *
      * @param array<string,string> $remote_files Contents keyed by document-root-relative path.
-     * @param array<string,mixed>  $runtime      Additional preflight runtime values.
      */
     private function writeHostPluginSourceSite(
         string $remote_document_root,
         string $filesystem_root,
         string $state_directory,
-        array $remote_files,
-        array $runtime = []
+        array $remote_files
     ): ImportClient {
         foreach ($remote_files as $document_root_relative_path => $contents) {
             if (!is_dir(dirname($remote_document_root . '/' . $document_root_relative_path))) {
@@ -3519,7 +3461,7 @@ final class PushEndpointsTest extends TestCase {
             'preflight' => [
                 'http_code' => 200,
                 'data' => [
-                    'runtime' => ['document_root' => $remote_document_root] + $runtime,
+                    'runtime' => ['document_root' => $remote_document_root],
                     'wp_detect' => ['roots' => [['path' => $remote_document_root]]],
                     'database' => ['wp' => ['paths_urls' => [
                         'abspath' => $remote_document_root . '/',

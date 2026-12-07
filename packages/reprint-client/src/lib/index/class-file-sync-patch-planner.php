@@ -352,6 +352,9 @@ final class FileSyncPatchPlanner
             // Find the highest patch-base directory without a patch-head
             // entry below it. Only the adjacent head entries can neighbor
             // each parent in byte order, so no index rescan is needed.
+            // Directories below it are missing too. A missing directory
+            // inside an included root which contains an excluded root cannot
+            // be deleted whole, so a lower missing directory is deleted.
             $candidate_path_to_delete = $index_path;
             $index_path_components = wp_unix_path_segments($index_path);
             $candidate_path_components = [];
@@ -371,6 +374,7 @@ final class FileSyncPatchPlanner
                         $this->index_diff->get_preceding_path_in_new_index(),
                         $this->index_diff->get_following_path_in_new_index()
                     )
+                    && !$this->path_inside_included_root_contains_excluded_root($candidate_path)
                 ) {
                     $candidate_path_to_delete = $candidate_path;
                     break;
@@ -783,6 +787,34 @@ final class FileSyncPatchPlanner
             }
         }
         return true;
+    }
+
+    /**
+     * Reports whether a directory below an included root holds an excluded root.
+     *
+     * An included root itself does not qualify, so a missing included root
+     * never turns into deletions of its separate children.
+     */
+    private function path_inside_included_root_contains_excluded_root(string $index_path): bool
+    {
+        $is_inside_included_root = false;
+        foreach ($this->included_index_path_roots as $included_index_path_root) {
+            if (
+                $included_index_path_root === ""
+                || Utils::path_is_descendant_of(
+                    $index_path,
+                    $included_index_path_root
+                )
+            ) {
+                $is_inside_included_root = true;
+                break;
+            }
+        }
+        return $is_inside_included_root
+            && Utils::path_is_same_as_or_descendant_of(
+                $this->excluded_index_path_roots,
+                $index_path
+            );
     }
 
     /** Rejects calls after close(). */

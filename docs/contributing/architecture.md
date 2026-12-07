@@ -57,7 +57,7 @@ A source host can supply plugins, PHP settings, or image routes that are absent 
 
 Keep these two jobs separate. Adding support for another source host should not require a separate implementation for every destination server.
 
-Host-plugin cleanup can remove a local plugin that still exists on the source. Without an exclusion, a later file push could treat that absence as a request to delete the source plugin. Runtime setup therefore saves the removed paths before deleting their local copies, and file push excludes those paths. Keep those exclusions through command resets and database imports. Skipping a later cleanup does not bring removed files back.
+Host-plugin cleanup can remove a local plugin that still exists on the source. Without an exclusion, a later file push could treat that absence as a request to delete the source plugin. Runtime setup therefore saves the removed paths before deleting their local copies, and file push excludes those paths. A file pull which skips host plugins saves the skipped paths in the same record: removing a local plugin beside a skipped one would otherwise empty their shared directory, and the push would delete that source directory with the skipped plugin inside it. Keep those exclusions through command resets and database imports. Skipping a later cleanup does not bring removed files back.
 
 ## Continue a stylesheet across requests
 

@@ -310,7 +310,9 @@ The sender combines target exclusions with the caller's additional excluded
 paths before starting that plan. `files-push` supplies the local runtime cleanup
 record from `apply.remote_paths_removed_from_local_site` as caller exclusions.
 Those document-root-relative paths are saved before local removal and retained
-across command resets and later runtime opt-outs. Runtime cleanup rejects an
+across command resets and later runtime opt-outs. A files-pull with
+`--exclude-host-plugins` adds the host plugins it omits from the remote index to
+the same record. Runtime cleanup rejects an
 unfinished files-push, keeping the active plan's exclusions unchanged.
 `fresh_local_index.jsonl`, `patch_base_index.jsonl`,
 `local_paths_to_push.jsonl`, `local_paths_to_delete`, and
