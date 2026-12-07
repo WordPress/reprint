@@ -150,7 +150,7 @@ class DatabasePushProcessor {
                                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                                 ( defined('Pdo\\Sqlite::ATTR_OPEN_FLAGS') ? constant('Pdo\\Sqlite::ATTR_OPEN_FLAGS') : PDO::SQLITE_ATTR_OPEN_FLAGS ) => ( defined('Pdo\\Sqlite::OPEN_READONLY') ? constant('Pdo\\Sqlite::OPEN_READONLY') : PDO::SQLITE_OPEN_READONLY ),
                             ]);
-                            $database = new WP_MySQL_On_SQLite($this->source['dsn'], null, null, ['pdo' => $sqlite]);
+                            $database = new WP_MySQL_On_SQLite($this->source['dsn'], null, null, ['sqlite_pdo' => $sqlite]);
                         } else {
                             $database = \WordPress\Reprint\Server\Utils::connect_mysql($this->source['dsn'], $this->source['user'], $this->source['pass']);
                             $database->exec('SET NAMES utf8mb4');
