@@ -7087,34 +7087,35 @@ class ImportClient
             $this->flatten_copy_core_tree($source, $target);
         }
 
-        // Phase 1c: Symlink wp-config.php from ABSPATH's parent directory.
-        // WordPress allows wp-config.php one directory above ABSPATH —
-        // wp-load.php checks dirname(ABSPATH) as a fallback. On WP Cloud
-        // the typical layout is /srv/htdocs/wp-config.php with ABSPATH at
-        // /srv/htdocs/wordpress/, so Phase 1's ABSPATH scan won't find it.
+        // Phase 1c: Symlink the wp-config.php that the source loads when
+        // Phase 1's ABSPATH scan placed none. WordPress allows wp-config.php
+        // one directory above ABSPATH: on WP Cloud the typical layout is
+        // /srv/htdocs/wp-config.php with ABSPATH at /srv/htdocs/wordpress/.
+        // Preflight names the file wp-load.php loaded; a source that does not
+        // report it gets the file in ABSPATH's parent. When the reported file
+        // was left out of the pull, no other config is linked in its place.
         $wp_config_in_flatten = wp_join_unix_paths($flatten_to, "wp-config.php");
         if (!file_exists($wp_config_in_flatten)) {
-            // PHP's dirname() on Windows turns the Unix root into a backslash.
-            $parent_of_abspath = Utils::normalize_path(
-                wp_join_unix_paths($abspath, ".."),
-                $this->get_state()->remote_path_format()
-            );
-            $local_parent_wp_config = $this->path_mapper()->remote_path_to_local_path(
-                wp_join_unix_paths($parent_of_abspath, "wp-config.php")
-            );
-            if (file_exists($local_parent_wp_config)) {
+            $source_wp_config_path = $this->clean_preflight_path($state->get('preflight.database.wp.wp_config_path'));
+            if ($source_wp_config_path === null) {
+                // PHP's dirname() on Windows turns the Unix root into a backslash.
+                $parent_of_abspath = Utils::normalize_path(
+                    wp_join_unix_paths($abspath, ".."),
+                    $this->get_state()->remote_path_format()
+                );
+                $source_wp_config_path = wp_join_unix_paths($parent_of_abspath, "wp-config.php");
+            }
+            $local_wp_config = $this->path_mapper()->remote_path_to_local_path($source_wp_config_path);
+            if (file_exists($local_wp_config)) {
                 $this->flatten_place_symlink(
-                    $local_parent_wp_config,
+                    $local_wp_config,
                     $wp_config_in_flatten,
                     $force,
                     $created,
                     $refreshed,
                     $forced,
                 );
-                $this->audit_log(
-                    "FLAT-DOCUMENT-ROOT | Symlinked wp-config.php from ABSPATH parent: " .
-                        wp_join_unix_paths($parent_of_abspath, "wp-config.php"),
-                );
+                $this->audit_log("FLAT-DOCUMENT-ROOT | Symlinked wp-config.php from: {$source_wp_config_path}");
             }
         }
 

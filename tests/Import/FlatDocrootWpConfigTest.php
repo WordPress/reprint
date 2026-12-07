@@ -41,11 +41,12 @@ class FlatDocrootWpConfigTest extends TestCase
      * The same convention must work for a Windows drive or network share.
      *
      * @dataProvider source_wordpress_roots
-     * @param string $abspath Source WordPress directory.
-     * @param string $local_parent_path Relative destination of its parent.
-     * @param string $path_format Format reported by the source preflight.
+     * @param string      $abspath           Source WordPress directory.
+     * @param string      $local_parent_path Relative destination of its parent.
+     * @param string      $path_format       Format reported by the source preflight.
+     * @param string|null $wp_config_path    The config preflight reports, or null for a source that reports none.
      */
-    public function testSymlinksWpConfigFromAbspathParent(string $abspath, string $local_parent_path, string $path_format): void
+    public function testSymlinksWpConfigFromAbspathParent(string $abspath, string $local_parent_path, string $path_format, ?string $wp_config_path = null): void
     {
         if (DIRECTORY_SEPARATOR === '\\' && strpos($local_parent_path, ':') !== false) {
             $this->markTestSkipped('The pulled tree keeps a source drive as a D: directory, which Windows cannot name.');
@@ -68,6 +69,7 @@ class FlatDocrootWpConfigTest extends TestCase
                     'database' => [
                         'wp' => [
                             'table_prefix' => 'wp_',
+                            'wp_config_path' => $wp_config_path,
                             'paths_urls' => [
                                 'abspath' => $abspath,
                             ],
@@ -95,13 +97,15 @@ class FlatDocrootWpConfigTest extends TestCase
         );
     }
 
-    /** @return array[] Source ABSPATH, Linux parent path, and explicit source format. */
+    /** @return array[] Source ABSPATH, Linux parent path, explicit source format, and the reported config. */
     public static function source_wordpress_roots(): array
     {
         return [
             'Unix' => ['/srv/htdocs/wordpress/', 'srv/htdocs', 'unix'],
             'Windows drive' => ['D:\\Sites\\wordpress/', 'D:/Sites', 'windows'],
             'Windows share' => ['\\\\server\\share\\Sites\\wordpress/', 'UNC/SERVER/SHARE/Sites', 'windows'],
+            'Unix, reported by preflight' => ['/srv/htdocs/wordpress/', 'srv/htdocs', 'unix', '/srv/htdocs/wp-config.php'],
+            'Windows drive, reported by preflight' => ['D:\\Sites\\wordpress/', 'D:/Sites', 'windows', 'D:\\Sites\\wp-config.php'],
         ];
     }
 
@@ -152,6 +156,49 @@ class FlatDocrootWpConfigTest extends TestCase
             'wp-config from abspath',
             file_get_contents($wpConfigFlat),
             'ABSPATH wp-config.php should take precedence over parent',
+        );
+    }
+
+    /**
+     * The source has a config in ABSPATH, which WordPress loads, and another
+     * in its parent. With the loaded one left out of the pull, the parent's
+     * config is not this site's and must not be linked.
+     */
+    public function testDoesNotLinkTheParentConfigWhenTheSourceLoadsTheOneInAbspath(): void
+    {
+        $localAbspath = $this->fsRoot . '/srv/htdocs/wordpress/';
+        mkdir($localAbspath, 0755, true);
+        file_put_contents($this->fsRoot . '/srv/htdocs/wp-config.php', '<?php // another installation');
+        file_put_contents($localAbspath . 'wp-load.php', '<?php // wp-load');
+
+        $this->writeState([
+            'preflight' => [
+                'data' => [
+                    'database' => [
+                        'wp' => [
+                            'table_prefix' => 'wp_',
+                            'wp_config_path' => '/srv/htdocs/wordpress/wp-config.php',
+                            'paths_urls' => [
+                                'abspath' => '/srv/htdocs/wordpress/',
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        $flattenTo = $this->tempDir . '/flat';
+        $client = $this->makeClient();
+        $this->loadClientState($client);
+
+        $this->callPrivate($client, 'run_flat_document_root', [
+            ['flatten_to' => $flattenTo, 'force' => false],
+        ]);
+
+        $this->assertFileExists($flattenTo . '/wp-load.php');
+        $this->assertFalse(
+            file_exists($flattenTo . '/wp-config.php') || is_link($flattenTo . '/wp-config.php'),
+            'The parent directory\'s wp-config.php must not be linked'
         );
     }
 
