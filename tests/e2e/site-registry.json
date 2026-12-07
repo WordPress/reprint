@@ -291,9 +291,6 @@
     },
     "preserve-local-own-links": {
       "port": 8198
-    },
-    "preserve-local-directory-link": {
-      "port": 8199
     }
   }
 }

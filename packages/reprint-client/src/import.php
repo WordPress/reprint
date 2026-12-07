@@ -597,10 +597,11 @@ class ImportClient
      * Links a pull wrote, which preserve-local may create content through.
      *
      * Keyed by link path with its parent directory resolved; the value is the
-     * link value. Filled as this pull creates links, or finds a link that the
-     * remote index records as pulled and that has the value this pull would
-     * write. Intermediate links are visited in path order, so a parent link is
-     * known before the links below it.
+     * link value. Filled as this process creates links, or finds a link that
+     * the remote index records as pulled and that has the value this pull
+     * would write. Intermediate links are visited in path order, so a parent
+     * link is known before the links below it. A resumed process starts empty
+     * and relies on the remote index records again.
      *
      * @var array<string,string>
      */
@@ -13330,10 +13331,10 @@ class ImportClient
      *
      * Preserve-local never creates content through such a link: it and its
      * target belong to the host, like shared plugin and core directories. A
-     * link a pull wrote, whose value is still the one this pull would write,
-     * is followed instead, and the walk continues from its target. That target
-     * must lie under the filesystem root, so a followed link never leads a
-     * write outside it. For example, on WP Cloud the pull writes
+     * link this process wrote, or found recorded as pulled with the value it
+     * would write, is followed instead, and the walk continues from its
+     * target. That target must lie under the filesystem root, so a followed
+     * link never leads a write outside it. For example, on WP Cloud the pull writes
      * `srv/wordpress -> ../wordpress` and then
      * `srv/wordpress/plugins/akismet/latest`.
      *
@@ -13341,8 +13342,9 @@ class ImportClient
      */
     private function path_traverses_symlink_no_pull_wrote(string $local_directory): bool
     {
-        $root = $this->filesystem_root;
-        $relative = Utils::relative_path_under($local_directory, $root);
+        $path_format = Utils::native_path_format();
+        $root = Utils::normalize_path_separators($this->filesystem_root, $path_format);
+        $relative = Utils::relative_path_under(Utils::normalize_path_separators($local_directory, $path_format), $root);
         if ($relative === null || $relative === "") {
             return false;
         }
@@ -13357,16 +13359,14 @@ class ImportClient
             }
             $current = wp_join_unix_paths($current, $part);
             if (LocalLink::is_link($current)) {
-                // The value must still be the one the pull wrote, so a link
-                // the user replaced since stays theirs. 40 matches the Linux
-                // limit on links followed in one lookup.
+                // 40 matches the Linux limit on links followed in one lookup.
                 $link_value = $this->links_written_by_pull[$this->resolved_link_key($current)] ?? null;
-                if ($link_value === null || !LocalLink::has_value($current, $link_value) || ++$links_followed > 40) {
+                if ($link_value === null || ++$links_followed > 40) {
                     return true;
                 }
                 $relative_target = Utils::relative_path_under(
-                    Utils::resolve_symlink_target_path($current, $link_value, Utils::native_path_format()),
-                    Utils::normalize_path_separators($root, Utils::native_path_format())
+                    Utils::resolve_symlink_target_path($current, $link_value, $path_format),
+                    $root
                 );
                 if ($relative_target === null) {
                     return true;
