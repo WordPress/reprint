@@ -45,6 +45,9 @@ jobs:
         shard: [1, 2, 3, 4]
     env:
       PLAYGROUND_PHP_VERSION: '8.3'
+      # Each wp-playground-cli php call boots far slower than the PHP.wasm
+      # runner, and the SQLite resume tests then exceed their timeouts.
+      PLAYGROUND_PHP_USE_WASM_RUNNER: '1'
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
