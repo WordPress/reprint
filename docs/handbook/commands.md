@@ -100,7 +100,7 @@ Each command's `--help` lists its complete options. These are the ones the handb
 | `--new-site-url=URL` | New site address. Creates the matching `--rewrite-url` from the source address. | `pull`, `pull-files`, `files-pull`, `pull-db`, `db-apply`, `db-rewrite-urls` |
 | `--rewrite-url FROM TO` | Replace FROM with TO in the database and CSS. Repeatable. | Same as `--new-site-url`, plus `db-push`. |
 | `--include=SOURCE`, `--exclude=SOURCE` | Restrict the file pull to, or omit, a source prefix: a token such as `:wp-content:` or an absolute source path. `:wp-core:` is the WordPress core the site runs; `--exclude=:wp-core:` pulls everything else. Exclusions win. | `pull-files`, `files-pull` |
-| `--remap SOURCE TARGET` | Place a selected source prefix at TARGET inside the filesystem root. `merge-wp-content` needs the same rules as the completed file pull and refuses any others. When the pull remaps `:wp-content:` onto the site's own wp-content, move that directory aside before the pull and pass it to `merge-wp-content` as `--from`: a mirror pull deletes local-only entries in its selection, and a catch-up pull refuses a non-empty `--fs-root` by default. | `pull-files`, `files-pull`, `merge-wp-content` |
+| `--remap SOURCE TARGET` | Place a selected source prefix at TARGET inside the filesystem root. | `pull-files`, `files-pull`, `merge-wp-content` |
 | `--mode=MODE` | File pull mode: `catch-up` (default) or `mirror`. | `pull`, `pull-files`, `files-pull` |
 | `--on-fs-root-nonempty=ACTION` | `error` (default) or `preserve-local` when the filesystem root already has files. | `pull`, `pull-files`, `files-pull` |
 | `--no-follow-symlinks` | Copy a selected symlink as a link without indexing its target. | `pull`, `pull-files`, `files-pull` |
