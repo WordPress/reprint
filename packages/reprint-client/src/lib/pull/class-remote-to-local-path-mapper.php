@@ -129,6 +129,23 @@ final class RemoteToLocalPathMapper
         );
     }
 
+    /**
+     * Tells whether an explicit resolved path mapping places a remote path.
+     *
+     * @param string $remote_absolute_path Remote absolute path.
+     * @return bool True when the path is equal to or below a mapping's remote prefix.
+     */
+    public function has_resolved_path_mapping_for(string $remote_absolute_path): bool
+    {
+        $remote_absolute_path = Utils::normalize_path_separators($remote_absolute_path, $this->remote_path_format);
+        foreach (array_keys($this->resolved_path_mappings) as $remote_prefix) {
+            if (Utils::path_remainder_under($remote_absolute_path, $remote_prefix) !== null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Returns the source format required to validate entries before mapping them. */
     public function remote_path_format(): string
     {

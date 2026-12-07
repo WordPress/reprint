@@ -313,6 +313,29 @@ class FollowedSymlinksRootTest extends TestCase
         }
     }
 
+    /**
+     * A Windows source's relative link leaving a remapped directory reaches the
+     * unmapped target even when that target was not downloaded.
+     */
+    public function testWindowsRelativeLinkLeavingARemapReachesTheUnmappedTarget(): void
+    {
+        $client = $this->newClient();
+        $reflection = new \ReflectionClass($client);
+        $reflection->getMethod('get_state')->invoke($client)->set_preflight_record([
+            'data' => ['path_format' => 'windows'],
+        ]);
+        $reflection->getProperty('resolved_path_mappings')->setValue($client, ['D:/site/wp-content' => $this->root . '/wp-content']);
+        $reflection->getProperty('follow_symlinks')->setValue($client, true);
+        $reflection->getProperty('next_remote_index_prefix_cache')->setValue($client, ['D:/wordpress/plugins/akismet' => false]);
+        $result = $reflection->getMethod('rewrite_symlink_target_for_local_filesystem')->invoke(
+            $client,
+            'D:/site/wp-content/plugins/akismet',
+            $this->root . '/wp-content/plugins/akismet',
+            '..\\..\\..\\wordpress\\plugins\\akismet'
+        );
+        $this->assertSame('../../D:/wordpress/plugins/akismet', $result);
+    }
+
     public function testIntermediateSymlinkRepointsIntoLocalFollowedSymlinksRoot(): void
     {
         // In-scope intermediate link whose relative target resolves to an

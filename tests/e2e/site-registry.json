@@ -153,6 +153,9 @@
     "followed-symlinks-root": {
       "port": 8123
     },
+    "remap-relative-link-targets": {
+      "port": 8197
+    },
     "adversarial-database": {
       "port": 8124
     },
