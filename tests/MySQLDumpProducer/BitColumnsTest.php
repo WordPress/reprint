@@ -170,7 +170,7 @@ class BitColumnsTest extends MySQLDumpProducerTestBase {
         if (!extension_loaded('pdo_sqlite')) {
             $this->markTestSkipped('pdo_sqlite extension required');
         }
-        $sqlite = new WP_PDO_MySQL_On_SQLite(
+        $sqlite = new WP_MySQL_On_SQLite(
             'mysql-on-sqlite:path=:memory:;dbname=bit_tests', null, null,
             [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]
         );

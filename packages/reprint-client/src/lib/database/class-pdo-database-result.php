@@ -41,16 +41,7 @@ class PdoDatabaseResult implements DatabaseResult {
         if ($this->statement === null) {
             return true;
         }
-        try {
-            $closed = $this->statement->closeCursor();
-        } catch (RuntimeException $error) {
-            // WP_PDO_MySQL_On_SQLite result sets are already detached from
-            // their SQLite cursor and report closeCursor() as not implemented.
-            if ($error->getMessage() !== 'Not implemented') {
-                throw $error;
-            }
-            $closed = true;
-        }
+        $closed = $this->statement->closeCursor();
         $this->statement = null;
         return $closed;
     }

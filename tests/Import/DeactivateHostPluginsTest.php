@@ -15,7 +15,7 @@ require_once __DIR__ . '/../../packages/reprint-client/bin/reprint-client';
 /**
  * Verify deactivate_host_plugins() uses the shared target database API for
  * MySQL and SQLite. Regression: prepare() used to throw "object is
- * uninitialized" against the WP_PDO_MySQL_On_SQLite wrapper.
+ * uninitialized" against the WP_MySQL_On_SQLite wrapper.
  */
 class DeactivateHostPluginsTest extends TestCase
 {
@@ -352,7 +352,7 @@ class DeactivateHostPluginsTest extends TestCase
 
         $dbPath = $this->tempDir . '/target.sqlite';
         $dsn = "mysql-on-sqlite:path={$dbPath};dbname=test_db";
-        $database = new \WP_PDO_MySQL_On_SQLite($dsn, null, null, [
+        $database = new \WP_MySQL_On_SQLite($dsn, null, null, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         ]);

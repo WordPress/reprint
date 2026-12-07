@@ -181,6 +181,96 @@ class SqliteRuntimeConfigTest extends TestCase
         $this->assertStringContainsString("Constant already defined", $runtime);
     }
 
+    /**
+     * A source on SQLite Database Integration 3.1 may define DB_PATH in its
+     * wp-config.php. The plugin prefers DB_PATH over DB_DIR/DB_FILE, so the
+     * runtime must define it first or the site opens the source host's file.
+     */
+    public function testSourceDbPathCannotRedirectTheRuntimeDatabase(): void
+    {
+        $this->writeState($this->emptyApplyState());
+        $sqlite_path = $this->fsRoot . '/wp-content/database/.ht.sqlite';
+        $runtime = $this->applyRuntime([
+            'target_engine' => 'sqlite',
+            'target_sqlite_path' => $sqlite_path,
+        ]);
+        $this->assertStringContainsString("define('DB_PATH', '" . $sqlite_path . "');", $runtime);
+
+        // Stands in for the source wp-config.php and the plugin's own
+        // constants, which run after runtime.php on every request.
+        file_put_contents($this->fsRoot . '/index.php', '<?php
+define("DB_PATH", "/source-host/private/site.sqlite");
+set_error_handler(function ($errno, $errstr) { echo "warning: ", $errstr, "\n"; return true; });
+require \'' . addslashes($this->outputDir . '/sqlite-database-integration/constants.php') . '\';
+echo "DB_PATH=", DB_PATH, "\nFQDB=", FQDB, "\n";
+');
+        $response = $this->requestThroughRuntime('/');
+
+        $this->assertSame("DB_PATH={$sqlite_path}\nFQDB={$sqlite_path}\n", $response);
+    }
+
+    /**
+     * db-apply records the resolved path for apply-runtime, and SQLite
+     * Database Integration 3.1 rejects a relative database path at runtime.
+     */
+    public function testRelativeSqlitePathOptionResolvesAgainstTheWorkingDirectory(): void
+    {
+        $client = new \ImportClient('https://source.example/export.php', $this->stateDir, $this->fsRoot);
+        $previous_directory = getcwd();
+        chdir($this->fsRoot);
+        try {
+            $target = $this->callPrivate($client, 'resolve_database_target', [
+                ['target_engine' => 'sqlite', 'target_sqlite_path' => 'wp-content/database/../database/.ht.sqlite'],
+                ['engine' => 'sqlite', 'sqlite_path' => '/recorded/.ht.sqlite'],
+                null,
+                'db-apply',
+            ]);
+        } finally {
+            chdir($previous_directory);
+        }
+
+        $this->assertSame($this->fsRoot . '/wp-content/database/.ht.sqlite', $target['sqlite_path']);
+    }
+
+    /** Serve one request through the generated php-builtin runtime.php router. */
+    private function requestThroughRuntime(string $path): string
+    {
+        $listener = stream_socket_server('tcp://127.0.0.1:0', $error_number, $error);
+        $this->assertIsResource($listener, (string) $error);
+        $address = stream_socket_get_name($listener, false);
+        fclose($listener);
+        $log = $this->tempDir . '/server.log';
+        $server = proc_open(
+            // The site under test reports warnings through its own handler.
+            // Displayed errors would add unrelated runtime.php notices, such
+            // as the JIT setting on PHP builds with JIT disabled.
+            [PHP_BINARY, '-d', 'display_errors=0', '-S', $address, $this->outputDir . '/runtime.php'],
+            [0 => ['pipe', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
+            $pipes,
+            $this->fsRoot
+        );
+        $this->assertIsResource($server);
+        fclose($pipes[0]);
+        try {
+            $deadline = microtime(true) + 5;
+            do {
+                $connection = @stream_socket_client('tcp://' . $address, $error_number, $error, 0.1);
+                if (is_resource($connection)) {
+                    fclose($connection);
+                    break;
+                }
+                usleep(20000);
+            } while (microtime(true) < $deadline);
+            $this->assertIsResource($connection, (string) @file_get_contents($log));
+            $response = @file_get_contents('http://' . $address . $path);
+            $this->assertIsString($response, (string) @file_get_contents($log));
+            return $response;
+        } finally {
+            proc_terminate($server);
+            proc_close($server);
+        }
+    }
+
     public function testSqliteTargetOptionsConfigureTheRuntimeWithoutDbApplyState(): void
     {
         $this->writeState($this->emptyApplyState());

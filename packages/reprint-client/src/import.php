@@ -6462,6 +6462,21 @@ class ImportClient
             if ($sqlite_path === "") {
                 $sqlite_path = null;
             }
+            // db-apply records this path for apply-runtime, and SQLite
+            // Database Integration 3.1 rejects a relative database path at
+            // runtime. Resolve a relative option against the caller's
+            // working directory, where they typed it.
+            $stated_sqlite_path = $options["target_sqlite_path"] ?? null;
+            if (
+                $sqlite_path !== null
+                && $sqlite_path === $stated_sqlite_path
+                && !Utils::is_absolute_path( (string) $sqlite_path, Utils::native_path_format())
+            ) {
+                $sqlite_path = Utils::normalize_path(
+                    getcwd() . DIRECTORY_SEPARATOR . $sqlite_path,
+                    Utils::native_path_format()
+                );
+            }
 
             return [
                 "engine" => "sqlite",
@@ -7987,7 +8002,7 @@ class ImportClient
         // public class names, so the existing instance is fine.
         $driver_loader = resolve_sqlite_integration_path("/packages/mysql-on-sqlite/src/load.php");
         if (
-            class_exists("WP_PDO_MySQL_On_SQLite", false) &&
+            class_exists("WP_MySQL_On_SQLite", false) &&
             class_exists("WP_Parser_Grammar", false)
         ) {
             $driver_loader = null;
@@ -8013,7 +8028,7 @@ class ImportClient
         );
 
         try {
-            $pdo = new WP_PDO_MySQL_On_SQLite($dsn, null, null, [
+            $pdo = new WP_MySQL_On_SQLite($dsn, null, null, [
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             ]);
@@ -8105,12 +8120,14 @@ class ImportClient
                 $this->get_state()->apply->target_sqlite_path = $target_path;
             }
 
-            /** @var WP_PDO_MySQL_On_SQLite $pdo */
+            /** @var WP_MySQL_On_SQLite $pdo */
             $pdo = $this->create_sqlite_target_pdo($target_path, $target_db);
             $sqlite_pdo = $pdo->get_connection()->get_pdo();
             if ($import_command === 'db-apply') {
-                // These are connection-local db-apply hints. Avoid journal/sync/locking
-                // PRAGMAs because they alter durability or observable database state.
+                // These are connection-local db-apply hints. The driver already sets
+                // the journal and synchronous modes (WAL and NORMAL since SQLite
+                // Database Integration 3.0). Leave those and locking alone because
+                // they alter durability or observable database state.
                 $sqlite_pdo->exec('PRAGMA temp_store = MEMORY');
                 $sqlite_pdo->exec('PRAGMA cache_size = -32768');
                 $this->audit_log(

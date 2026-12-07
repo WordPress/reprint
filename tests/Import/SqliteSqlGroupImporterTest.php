@@ -332,7 +332,7 @@ class SqliteSqlGroupImporterTest extends TestCase
         ];
     }
 
-    private function openDatabase(): \WP_PDO_MySQL_On_SQLite
+    private function openDatabase(): \WP_MySQL_On_SQLite
     {
         $driver = \Reprint\Importer\resolve_sqlite_integration_path(
             '/packages/mysql-on-sqlite/src/load.php'
@@ -345,7 +345,7 @@ class SqliteSqlGroupImporterTest extends TestCase
         }
 
         $dsn = "mysql-on-sqlite:path={$this->sqlitePath};dbname={$this->databaseName}";
-        return new \WP_PDO_MySQL_On_SQLite($dsn, null, null, [
+        return new \WP_MySQL_On_SQLite($dsn, null, null, [
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
             \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
         ]);

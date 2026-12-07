@@ -29,7 +29,7 @@ if (isset($reprint_auth_test_configuration['excluded_pull_file'])) {
 if (isset($reprint_auth_test_configuration['sqlite_database_path'])) {
     require_once dirname(__DIR__, 2) . '/lib/sqlite-database-integration/packages/mysql-on-sqlite/src/load.php';
     define('SQLITE_DB_DROPIN_VERSION', '1.0');
-    $reprint_auth_test_database = new WP_PDO_MySQL_On_SQLite(
+    $reprint_auth_test_database = new WP_MySQL_On_SQLite(
         'mysql-on-sqlite:path=' . $reprint_auth_test_configuration['sqlite_database_path'] . ';dbname=wp_test'
     );
     // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- SQLite integration exposes its loaded database under this global name.

@@ -3,6 +3,6 @@
 # Both the PR build and the trunk baseline run the same set, so the
 # table shows two like-for-like wall-time numbers per row.
 #
-# Both builds use the same PHP.wasm runner and Rust parser extension settings.
+# Both builds use the same PHP.wasm runner and the PHP MySQL parser.
 playground-sqlite-db-pull
 playground-sqlite-db-apply

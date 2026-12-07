@@ -45,7 +45,9 @@ jobs:
         shard: [1, 2, 3, 4]
     env:
       PLAYGROUND_PHP_VERSION: '8.3'
-      WP_MYSQL_PARSER_EXTENSION: '1'
+      # Each wp-playground-cli php call boots far slower than the PHP.wasm
+      # runner, and the SQLite resume tests then exceed their timeouts.
+      PLAYGROUND_PHP_USE_WASM_RUNNER: '1'
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -83,9 +85,6 @@ jobs:
         working-directory: tests/e2e
         run: npm ci
 
-      - name: Test PHP.wasm extension checksums
-        run: node --test tests/e2e/ci/php-wasm-runner.test.mjs
-
       - name: Verify Playground CLI PHP works
         run: |
           echo "=== Playground CLI version ==="
@@ -96,13 +95,6 @@ jobs:
 
           echo "=== Test PHAR with mount ==="
           tests/e2e/node_modules/.bin/wp-playground-cli php --mount="${GITHUB_WORKSPACE}:${GITHUB_WORKSPACE}" -- "${GITHUB_WORKSPACE}/reprint.phar" --help || echo "EXIT: $?"
-
-      - name: Verify wp_mysql_parser extension is selected
-        env:
-          PHP_BINARY: ${{ github.workspace }}/tests/e2e/ci/playground-php.sh
-        run: |
-          output="$("$PHP_BINARY" "${GITHUB_WORKSPACE}/tests/e2e/ci/verify-wp-mysql-parser.php" "${GITHUB_WORKSPACE}" parser)"
-          echo "$output"
 
       - name: Provision basic site and smoke-test API
         env:

@@ -97,7 +97,6 @@ jobs:
           BENCH_PLAYGROUND_PHP_BINARY: ${{ github.workspace }}/tests/e2e/ci/playground-php.sh
           PLAYGROUND_PHP_USE_WASM_RUNNER: '1'
           PLAYGROUND_PHP_VERSION: '8.3'
-          WP_MYSQL_PARSER_EXTENSION: '1'
         run: node benchmark/bench-pull.mjs
 
       - name: Capture commit metadata
