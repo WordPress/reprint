@@ -9859,6 +9859,10 @@ class ImportClient
         }
         ["url" => $url, "params" => $post_data] = $this->build_request("file_index", $cursor, $params);
         $context = new StreamingContext();
+        // files-push rejects a document root which does not start with "/",
+        // so only such a root yields push exclusions for host plugins.
+        $remote_document_root = $this->get_state()->get('preflight.runtime.document_root');
+        $remote_document_root = $remote_document_root !== '' && $remote_document_root[0] === '/' ? $remote_document_root : null;
 
         $context->on_chunk = function ($chunk) use (
             &$cursor,
@@ -9868,7 +9872,8 @@ class ImportClient
             $index_state,
             &$confirmed_entries_count,
             $context,
-            $check_windows_names
+            $check_windows_names,
+            $remote_document_root
         ) {
             if ($this->shutdown_requested) {
                 throw new RuntimeException("Shutdown requested");
@@ -9907,6 +9912,25 @@ class ImportClient
                             $excluded_source_path !== null
                             && Utils::path_is_same_as_or_descendant_of($path, $excluded_source_path)
                         ) {
+                            // The local index never lists this host plugin, so
+                            // emptying or removing its parent directory locally
+                            // would make files-push delete or replace the
+                            // remote parent with the host plugin inside it.
+                            // Record it as apply-runtime records its removals.
+                            // The state save which stores a cursor past this
+                            // part also stores the path; a stop before that
+                            // save replays the part.
+                            $document_root_relative_path = $remote_document_root === null
+                                ? null
+                                : Utils::relative_path_under($excluded_source_path, $remote_document_root);
+                            $apply_state = $this->get_state()->apply;
+                            if (
+                                $document_root_relative_path !== null
+                                && $document_root_relative_path !== ''
+                                && !in_array($document_root_relative_path, $apply_state->remote_paths_removed_from_local_site, true)
+                            ) {
+                                $apply_state->remote_paths_removed_from_local_site[] = $document_root_relative_path;
+                            }
                             continue 2;
                         }
                     }

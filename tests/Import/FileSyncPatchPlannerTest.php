@@ -255,6 +255,55 @@ final class FileSyncPatchPlannerTest extends TestCase
         $planner->close();
     }
 
+    public function testDeletesMissingDescendantsOfAMissingDirectoryContainingAnExcludedRoot(): void
+    {
+        $patch_base_index = $this->write_index('base.jsonl', [
+            'site/index.php' => $this->entry('site/index.php'),
+            'site/plugins/custom.php' => $this->entry('site/plugins/custom.php'),
+            'site/plugins/gone/a.php' => $this->entry('site/plugins/gone/a.php'),
+            'site/plugins/gone/b.php' => $this->entry('site/plugins/gone/b.php'),
+        ]);
+        $patch_head_index = $this->write_index('head.jsonl', [
+            'site/index.php' => $this->entry('site/index.php'),
+        ]);
+        $planner = FileSyncPatchPlanner::create(
+            $patch_base_index,
+            $patch_head_index,
+            $this->active_deletion_roots_file(),
+            ['site'],
+            ['site/plugins/host']
+        );
+
+        $this->assertSame(
+            [
+                null,
+                $this->delete_operation('site/plugins/custom.php'),
+                $this->delete_operation('site/plugins/gone'),
+                null,
+            ],
+            $this->collect_operations($planner)
+        );
+        $planner->close();
+    }
+
+    public function testMissingIncludedRootContainingAnExcludedRootDeletesNothing(): void
+    {
+        $patch_base_index = $this->write_index('base.jsonl', [
+            'site/custom.php' => $this->entry('site/custom.php'),
+        ]);
+        $patch_head_index = $this->write_index('head.jsonl', []);
+        $planner = FileSyncPatchPlanner::create(
+            $patch_base_index,
+            $patch_head_index,
+            $this->active_deletion_roots_file(),
+            ['site'],
+            ['site/host']
+        );
+
+        $this->assertSame([null], $this->collect_operations($planner));
+        $planner->close();
+    }
+
     public function testResumeKeepsAnActiveDeletionRootAcrossASibling(): void
     {
         $patch_base_index = $this->write_index('base.jsonl', [
