@@ -193,9 +193,6 @@
     "exclude-wp-config": {
       "port": 8197
     },
-    "exclude-parent-wp-config": {
-      "port": 8198
-    },
     "database-cursor-header-limit": {
       "port": 8133,
       "nginx": "cursor-header-limit"

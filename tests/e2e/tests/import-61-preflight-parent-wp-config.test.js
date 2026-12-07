@@ -3,11 +3,14 @@
  *
  * WordPress supports wp-config.php one directory above its core files.
  * Root discovery must keep walking after finding wp-load.php so the parent
- * configuration directory is also reported to the client.
+ * configuration directory is also reported to the client. Preflight names
+ * that file as the one WordPress loaded, so --exclude=:wp-config: leaves it
+ * out of the pull.
  */
-import { describe, it, beforeAll } from 'vitest';
+import { describe, it, beforeAll, afterAll } from 'vitest';
 import assert from 'node:assert/strict';
 import {
+    existsSync,
     mkdirSync,
     readdirSync,
     renameSync,
@@ -16,13 +19,25 @@ import {
 import { join } from 'node:path';
 import {
     apiRequest,
+    cleanupTempDir,
+    createTempDir,
+    fsRootDir,
     getSiteDir,
+    getSiteSecret,
     getSiteUrl,
+    runImporter,
 } from '../lib/test-helpers.js';
 import { ensureSite } from '../lib/site-setup.js';
 
-describe('Import: Preflight with wp-config.php above ABSPATH', () => {
+describe('Import: Preflight with wp-config.php above ABSPATH', { timeout: 300000 }, () => {
     const site = 'parent-wp-config';
+    let tempDir;
+
+    afterAll(() => {
+        if (tempDir) {
+            cleanupTempDir(tempDir);
+        }
+    });
 
     beforeAll(async () => {
         const siteUrl = new URL(getSiteUrl(site)).origin;
@@ -92,5 +107,22 @@ require __DIR__ . '/wordpress/wp-blog-header.php';
         assert.equal(configRoot.wp_load, false);
         assert.equal(configRoot.wp_config, true);
         assert.equal(configRoot.wp_config_path, join(siteDir, 'wp-config.php'));
+
+        assert.equal(response.json.database.wp.wp_config_path, join(siteDir, 'wp-config.php'));
+    });
+
+    it('pulls the site without the wp-config.php in the parent of ABSPATH', () => {
+        tempDir = createTempDir('e2e-parent-wp-config');
+        const siteDir = getSiteDir(site);
+        const result = runImporter(`${getSiteUrl(site)}&directory=${siteDir}`, tempDir, 'files-pull', {
+            secret: getSiteSecret(site),
+            extraArgs: ['--exclude=:wp-config:'],
+        });
+        assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+
+        const importedRoot = join(fsRootDir(tempDir), siteDir);
+        assert.ok(!existsSync(join(importedRoot, 'wp-config.php')), 'wp-config.php must not be downloaded');
+        assert.ok(existsSync(join(importedRoot, 'index.php')));
+        assert.ok(existsSync(join(importedRoot, 'wordpress/wp-load.php')));
     });
 });
