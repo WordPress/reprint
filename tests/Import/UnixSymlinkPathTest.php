@@ -103,6 +103,175 @@ final class UnixSymlinkPathTest extends TestCase {
     }
 
     /**
+     * A relative link moved by a remap must still reach its target's mapped location.
+     *
+     * WP Cloud links wp-content/plugins/akismet to ../../../wordpress/plugins/akismet/latest.
+     * Remapping wp-content to the filesystem root's wp-content moves the link but not
+     * /srv/wordpress, which stays at its remote path below the filesystem root. The link
+     * value must change on the first pull, stay the same on an unchanged delta pull, and
+     * follow a later change of the remote target.
+     *
+     * @dataProvider remapped_link_target_modes
+     * @param string[] $mode_arguments How the pull treats the link's target.
+     * @param bool $target_downloaded Whether the target's files arrive with the pull.
+     */
+    public function testRelativeLinkLeavingARemappedDirectoryReachesTheMappedTarget(array $mode_arguments, bool $target_downloaded): void
+    {
+        $document_root = $this->source . '/srv/htdocs';
+        $plugin_versions = $this->source . '/srv/wordpress/plugins/akismet';
+        mkdir($document_root . '/wp-content/plugins', 0700, true);
+        file_put_contents($document_root . '/index.php', '<?php // Site');
+        foreach (['5.3', '5.4'] as $version) {
+            mkdir($plugin_versions . '/' . $version, 0700, true);
+            file_put_contents($plugin_versions . '/' . $version . '/akismet.php', 'Akismet ' . $version);
+        }
+        $remote_link = $document_root . '/wp-content/plugins/akismet';
+        symlink('../../../wordpress/plugins/akismet/5.3', $remote_link);
+        $this->assertSame('Akismet 5.3', file_get_contents($remote_link . '/akismet.php'));
+
+        $arguments = array_merge(['--include=' . $document_root,
+            '--remap', $document_root . '/wp-content', ':fs-root:/wp-content'], $mode_arguments);
+        $local_link = $this->root . '/files/wp-content/plugins/akismet';
+        $local_target_prefix = '../../' . ltrim($this->source, '/') . '/srv/wordpress/plugins/akismet/';
+
+        $this->pull_files($arguments);
+        $this->assertTrue(is_link($local_link), file_get_contents($this->root . '/state/audit.log'));
+        $this->assertSame($local_target_prefix . '5.3', readlink($local_link));
+        $this->assertSame('<?php // Site', file_get_contents($this->root . '/files' . $document_root . '/index.php'));
+        if ($target_downloaded) {
+            $this->assertSame('Akismet 5.3', file_get_contents($local_link . '/akismet.php'));
+        }
+
+        $this->pull_files(array_merge($arguments, ['--abort']));
+        $this->pull_files($arguments);
+        $this->assertSame($local_target_prefix . '5.3', readlink($local_link), 'A delta pull must write the same link value.');
+
+        // The index compares a link's ctime in whole seconds.
+        sleep(1);
+        unlink($remote_link);
+        symlink('../../../wordpress/plugins/akismet/5.4', $remote_link);
+        $this->pull_files(array_merge($arguments, ['--abort']));
+        $this->pull_files($arguments);
+        $this->assertSame($local_target_prefix . '5.4', readlink($local_link));
+        if ($target_downloaded) {
+            $this->assertSame('Akismet 5.4', file_get_contents($local_link . '/akismet.php'));
+        }
+    }
+
+    /** @return array[] Pull arguments for the link's target and whether its files arrive. */
+    public static function remapped_link_target_modes(): array
+    {
+        return [
+            'followed target' => [[], true],
+            'target not followed' => [['--no-follow-symlinks'], false],
+        ];
+    }
+
+    /** A relative link outside a remapped directory must reach a target which moved with it. */
+    public function testRelativeLinkIntoARemappedDirectoryReachesTheMappedTarget(): void
+    {
+        $document_root = $this->source . '/srv/htdocs';
+        mkdir($document_root . '/wp-content/uploads', 0700, true);
+        file_put_contents($document_root . '/wp-content/uploads/image.txt', 'image');
+        symlink('wp-content/uploads', $document_root . '/media');
+
+        $this->pull_files(['--no-follow-symlinks', '--include=' . $document_root,
+            '--remap', $document_root . '/wp-content', ':fs-root:/wp-content']);
+
+        $local_link = $this->root . '/files' . $document_root . '/media';
+        $depth = substr_count(trim($document_root, '/'), '/') + 1;
+        $this->assertSame(str_repeat('../', $depth) . 'wp-content/uploads', readlink($local_link));
+        $this->assertSame('image', file_get_contents($local_link . '/image.txt'));
+    }
+
+    /** A relative link whose target moves with it keeps the value the source sent. */
+    public function testRelativeLinkWithinOneRemappedDirectoryKeepsItsValue(): void
+    {
+        $document_root = $this->source . '/srv/htdocs';
+        mkdir($document_root . '/wp-content/plugins/real', 0700, true);
+        file_put_contents($document_root . '/wp-content/plugins/real/plugin.php', 'plugin');
+        symlink('./real/../real', $document_root . '/wp-content/plugins/alias');
+
+        $this->pull_files(['--no-follow-symlinks', '--include=' . $document_root,
+            '--remap', $document_root . '/wp-content', ':fs-root:/wp-content']);
+
+        $local_link = $this->root . '/files/wp-content/plugins/alias';
+        $this->assertSame('./real/../real', readlink($local_link));
+        $this->assertSame('plugin', file_get_contents($local_link . '/plugin.php'));
+    }
+
+    /** A relative link under one rule reaches a target under a deeper rule. */
+    public function testRelativeLinkBetweenNestedRemapRulesReachesTheMappedTarget(): void
+    {
+        $document_root = $this->source . '/srv/htdocs';
+        mkdir($document_root . '/wp-content/uploads/2025', 0700, true);
+        mkdir($document_root . '/wp-content/plugins', 0700, true);
+        file_put_contents($document_root . '/wp-content/uploads/2025/image.txt', 'image');
+        symlink('../uploads/2025', $document_root . '/wp-content/plugins/gallery');
+
+        $this->pull_files(['--no-follow-symlinks', '--include=' . $document_root,
+            '--remap', $document_root, ':fs-root:/site',
+            '--remap', $document_root . '/wp-content/uploads', ':fs-root:/media']);
+
+        $local_link = $this->root . '/files/site/wp-content/plugins/gallery';
+        $this->assertSame('../../../media/2025', readlink($local_link));
+        $this->assertSame('image', file_get_contents($local_link . '/image.txt'));
+    }
+
+    /**
+     * An intermediate link whose relative value crosses a rule still reaches its mapped target.
+     *
+     * Its target is followed and indexed, so this guards the followed-target
+     * rewrite that the --remap rewrite shares a code path with.
+     */
+    public function testIntermediateLinkCrossingARemapRuleReachesTheMappedTarget(): void
+    {
+        $document_root = $this->source . '/srv/htdocs';
+        mkdir($document_root . '/wp-content/plugins', 0700, true);
+        mkdir($this->root . '/versions/akismet/5.3', 0700, true);
+        mkdir($this->root . '/shared/akismet', 0700, true);
+        file_put_contents($this->root . '/versions/akismet/5.3/akismet.php', 'Akismet 5.3');
+        symlink('../../versions/akismet/5.3', $this->root . '/shared/akismet/latest');
+        symlink($this->root . '/shared/akismet/latest', $document_root . '/wp-content/plugins/akismet');
+
+        $this->pull_files(['--include=' . $document_root, '--remap', $document_root, ':fs-root:/site',
+            '--remap', $this->root . '/shared', ':fs-root:/shared']);
+
+        $local_intermediate_link = $this->root . '/files/shared/akismet/latest';
+        $this->assertTrue(is_link($local_intermediate_link), file_get_contents($this->root . '/state/audit.log'));
+        $this->assertSame('../../' . ltrim($this->root, '/') . '/versions/akismet/5.3', readlink($local_intermediate_link));
+        $this->assertSame('Akismet 5.3', file_get_contents($this->root . '/files/site/wp-content/plugins/akismet/akismet.php'));
+    }
+
+    /**
+     * A rule that places a link's target at the link's own path must not turn the link into a loop.
+     *
+     * Remapping the shared plugin copy into the plugin slot puts its files
+     * where the link would go. A link pointing at itself would make every
+     * later file write in that directory fail.
+     *
+     * @dataProvider remapped_link_target_modes
+     * @param string[] $mode_arguments How the pull treats the link's target.
+     */
+    public function testRemapOntoTheLinkPathDoesNotCreateALinkLoop(array $mode_arguments): void
+    {
+        $document_root = $this->source . '/srv/htdocs';
+        $shared_plugin = $this->source . '/srv/wordpress/plugins/akismet/5.3';
+        mkdir($document_root . '/wp-content/plugins', 0700, true);
+        mkdir($shared_plugin, 0700, true);
+        file_put_contents($shared_plugin . '/akismet.php', 'Akismet 5.3');
+        symlink('../../../wordpress/plugins/akismet/5.3', $document_root . '/wp-content/plugins/akismet');
+
+        $this->pull_files(array_merge(['--include=' . $document_root, '--include=' . $shared_plugin,
+            '--remap', $document_root . '/wp-content', ':fs-root:/wp-content',
+            '--remap', $shared_plugin, ':fs-root:/wp-content/plugins/akismet'], $mode_arguments));
+
+        $local_plugin = $this->root . '/files/wp-content/plugins/akismet';
+        $this->assertFalse(is_link($local_plugin), 'The plugin directory must not be a link to itself.');
+        $this->assertSame('Akismet 5.3', file_get_contents($local_plugin . '/akismet.php'));
+    }
+
+    /**
      * Ordinary backslashes, drive-like names, share-like names, and mixed Unix components.
      *
      * @return array[] Each row supplies a literal target and whether it is a directory.
@@ -293,7 +462,8 @@ final class UnixSymlinkPathTest extends TestCase {
         }
         $command = array_merge([PHP_BINARY, dirname(__DIR__, 2) . '/packages/reprint-client/src/import.php',
             'files-pull', $this->url, '--state-dir=' . $state_directory, '--fs-root=' . $this->root . '/files',
-            '--allow-unsafe-http', '--follow-symlinks', '--progress=jsonl', '--secret=test-secret'], $arguments);
+            '--allow-unsafe-http', '--progress=jsonl', '--secret=test-secret'],
+            in_array('--no-follow-symlinks', $arguments, true) ? [] : ['--follow-symlinks'], $arguments);
         $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['file', $this->root . '/pull.log', 'w'],
             2 => ['file', $this->root . '/pull.log', 'a']], $pipes);
         $this->assertIsResource($process);

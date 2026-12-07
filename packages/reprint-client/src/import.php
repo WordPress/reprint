@@ -11970,8 +11970,11 @@ class ImportClient
      * Rewrite a remote symlink target for the local filesystem when possible.
      *
      * Handles both absolute and relative targets (relative ones are resolved
-     * against the symlink's source directory). In-scope and non-followed targets
-     * keep their original spelling.
+     * against the symlink's source directory). A target whose subtree was
+     * followed and indexed is repointed to where the pull places it. Any other
+     * target keeps its original spelling, except a relative one that a --remap
+     * rule moved away from its link: that is repointed to the target's mapped
+     * location, which is always inside the filesystem root.
      *
      * Example:
      *
@@ -12007,26 +12010,61 @@ class ImportClient
     ): string {
         // Resolve to a remote absolute path (relative targets are based on
         // the source symlink's remote directory).
-        $remote_absolute_target = Utils::resolve_symlink_target_path($remote_absolute_path, $target, $this->get_state()->remote_path_format());
+        $remote_path_format = $this->get_state()->remote_path_format();
+        $remote_absolute_target = Utils::resolve_symlink_target_path($remote_absolute_path, $target, $remote_path_format);
 
-        // Only rewrite a target whose subtree was actually followed and indexed;
-        // everything else keeps its original (portable) spelling.
+        // Rewrite every target whose subtree was followed and indexed. Other
+        // targets keep their original (portable) spelling unless the value is
+        // relative and a --remap rule moved the link away from its target.
+        $target_was_followed = $this->follow_symlinks
+            && $this->next_remote_index_contains_remote_absolute_path_prefix($remote_absolute_target);
+        $normalized_target = Utils::normalize_path_separators($target, $remote_path_format);
         if (
-            !$this->follow_symlinks ||
-            !$this->next_remote_index_contains_remote_absolute_path_prefix($remote_absolute_target)
+            !$target_was_followed
+            && (
+                Utils::is_absolute_path($normalized_target, $remote_path_format)
+                || Utils::str_starts_with($normalized_target, '/')
+                || (
+                    !$this->path_mapper()->has_resolved_path_mapping_for($remote_absolute_path)
+                    && !$this->path_mapper()->has_resolved_path_mapping_for($remote_absolute_target)
+                )
+            )
         ) {
             return LocalLink::native_link_value($target, $local_absolute_path);
         }
 
         // Repoint to where the target's content is placed by the same pull
         // mapping used for file chunks, so the symlink does not dangle.
-        $local_absolute_target = $this->path_mapper()->remote_path_to_local_path(
-            $remote_absolute_target
-        );
-        $local_link_value = LocalLink::link_value(dirname($local_absolute_path), $local_absolute_target);
+        $local_absolute_target = $this->path_mapper()->remote_path_to_local_path($remote_absolute_target);
 
+        // A rule that places the target at the link's own path, or below it,
+        // would turn the link into a loop that breaks every later write
+        // there. Keep the source value, as a pull without the rewrite does.
+        if (Utils::path_is_same_as_or_descendant_of($local_absolute_target, $local_absolute_path)) {
+            $this->audit_log(
+                "SYMLINK TARGET REMAP SKIP | {$remote_absolute_path}: {$target} maps to the link's own path {$local_absolute_target}",
+                false,
+            );
+            return LocalLink::native_link_value($target, $local_absolute_path);
+        }
+
+        if (!$target_was_followed) {
+            // The source value still works when the rule moved the link and
+            // its target together, as for a link to a sibling directory.
+            $local_path_format = Utils::native_path_format();
+            $local_target_of_source_value = Utils::normalize_path(
+                wp_join_unix_paths(dirname($local_absolute_path), $normalized_target),
+                $local_path_format
+            );
+            if ($local_target_of_source_value === Utils::normalize_path($local_absolute_target, $local_path_format)) {
+                return LocalLink::native_link_value($target, $local_absolute_path);
+            }
+        }
+
+        $local_link_value = LocalLink::link_value(dirname($local_absolute_path), $local_absolute_target);
         $this->audit_log(
-            "SYMLINK TARGET REMAP | {$remote_absolute_path}: {$target} -> {$local_link_value}",
+            "SYMLINK TARGET REMAP | {$remote_absolute_path}: {$target} -> {$local_link_value}"
+                . ( $target_was_followed ? "" : " | --remap moved the link or its target" ),
             false,
         );
 
