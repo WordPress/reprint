@@ -241,7 +241,10 @@ echo "DB_PATH=", DB_PATH, "\nFQDB=", FQDB, "\n";
         fclose($listener);
         $log = $this->tempDir . '/server.log';
         $server = proc_open(
-            [PHP_BINARY, '-d', 'display_errors=1', '-S', $address, $this->outputDir . '/runtime.php'],
+            // The site under test reports warnings through its own handler.
+            // Displayed errors would add unrelated runtime.php notices, such
+            // as the JIT setting on PHP builds with JIT disabled.
+            [PHP_BINARY, '-d', 'display_errors=0', '-S', $address, $this->outputDir . '/runtime.php'],
             [0 => ['pipe', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
             $pipes,
             $this->fsRoot
