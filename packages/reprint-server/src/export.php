@@ -2399,10 +2399,11 @@ function endpoint_preflight(array $config): array
     // ABSPATH/wp-config.php, or else the one in ABSPATH's parent when
     // that parent has no wp-settings.php. Repeat those checks on
     // ABSPATH as WordPress defined it, before symlinks are resolved,
-    // and report the file only when PHP has included it. As for the
-    // other preflight paths, realpath() resolves the directory; the
-    // name stays wp-config.php, so a symlinked file is reported as
-    // the link.
+    // and report the file only when PHP has included it. The report names
+    // the file PHP included, with symlinks resolved like the other
+    // preflight paths: for a symlinked wp-config.php that is the target,
+    // which holds the secrets, so excluding the token leaves out the
+    // target and pulls the link as a link.
     if (defined("ABSPATH")) {
         $abspath_as_defined = Utils::trim_right_slash(ABSPATH, Utils::native_path_format());
         $parent_of_abspath = dirname($abspath_as_defined);
@@ -2419,14 +2420,7 @@ function endpoint_preflight(array $config): array
             ? false
             : realpath(Utils::wp_join_unix_paths($wp_config_directory, "wp-config.php"));
         if ($real_wp_config_path !== false && in_array($real_wp_config_path, get_included_files(), true)) {
-            $real_wp_config_directory = realpath($wp_config_directory);
-            $db["wp"]["wp_config_path"] = Utils::wp_join_unix_paths(
-                Utils::trim_right_slash(
-                    $real_wp_config_directory !== false ? $real_wp_config_directory : $wp_config_directory,
-                    Utils::native_path_format()
-                ),
-                "wp-config.php"
-            );
+            $db["wp"]["wp_config_path"] = $real_wp_config_path;
         }
     }
 

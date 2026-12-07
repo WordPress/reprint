@@ -184,6 +184,14 @@ final class ExportLibraryLoadTest extends TestCase {
                 'site/wp-config.php',
                 'site/wp-config.php',
             ],
+            // PHP includes the file a symlinked config points to, and that
+            // file holds the secrets, so it is the one reported.
+            'symlinked config' => [
+                $core + ['wordpress/wp-config.php' => 'link:../config/wp-config.php', 'config/wp-config.php' => '<?php'],
+                'wordpress',
+                'wordpress/wp-config.php',
+                'config/wp-config.php',
+            ],
             'parent that is another installation' => [
                 $core + ['wp-config.php' => '<?php', 'wp-settings.php' => '<?php'],
                 'wordpress',
