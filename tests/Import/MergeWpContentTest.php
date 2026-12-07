@@ -3,6 +3,7 @@
 namespace ImportTests;
 
 use PHPUnit\Framework\TestCase;
+use WordPress\Reprint\Server\Utils;
 
 require_once __DIR__ . '/../../packages/reprint-client/bin/reprint-client';
 
@@ -572,8 +573,10 @@ class MergeWpContentTest extends TestCase
             $this->fail('different --remap rules should have stopped the command');
         } catch (\InvalidArgumentException $exception) {
             $this->assertStringContainsString('differ from the ones the completed files-pull used', $exception->getMessage());
+            // Windows realpath() returns backslashes; remap targets use forward slashes.
+            $resolvedFilesystemRoot = Utils::normalize_path(realpath($this->filesystemRoot), Utils::native_path_format());
             $this->assertStringContainsString(
-                '/srv/htdocs/wp-content -> ' . realpath($this->filesystemRoot) . '/elsewhere/wp-content,',
+                '/srv/htdocs/wp-content -> ' . $resolvedFilesystemRoot . '/elsewhere/wp-content,',
                 $exception->getMessage(),
                 'the error names the rules it received',
             );
