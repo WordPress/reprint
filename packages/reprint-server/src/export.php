@@ -2067,6 +2067,41 @@ function endpoint_preflight(array $config): array
 
                 $db["wp"]["wp_load_attempted"] = $wp_load_attempted;
                 $db["wp"]["wp_load_loaded"] = $wp_loaded;
+                // Report the wp-config.php that wp-load.php loaded, after the
+                // include above so a config it loaded counts. wp-load.php loads
+                // ABSPATH/wp-config.php, or else the one in ABSPATH's parent when
+                // that parent has no wp-settings.php. Repeat those checks on
+                // ABSPATH as WordPress defined it, before symlinks are resolved,
+                // and report the file only when PHP has included it. As for the
+                // other preflight paths, realpath() resolves the directory; the
+                // name stays wp-config.php, so a symlinked file is reported as
+                // the link.
+                if (defined("ABSPATH")) {
+                    $abspath_as_defined = Utils::trim_right_slash(ABSPATH, Utils::native_path_format());
+                    $parent_of_abspath = dirname($abspath_as_defined);
+                    $wp_config_directory = null;
+                    if (file_exists(Utils::wp_join_unix_paths($abspath_as_defined, "wp-config.php"))) {
+                        $wp_config_directory = $abspath_as_defined;
+                    } elseif (
+                        @file_exists(Utils::wp_join_unix_paths($parent_of_abspath, "wp-config.php"))
+                        && !@file_exists(Utils::wp_join_unix_paths($parent_of_abspath, "wp-settings.php"))
+                    ) {
+                        $wp_config_directory = $parent_of_abspath;
+                    }
+                    $real_wp_config_path = $wp_config_directory === null
+                        ? false
+                        : realpath(Utils::wp_join_unix_paths($wp_config_directory, "wp-config.php"));
+                    if ($real_wp_config_path !== false && in_array($real_wp_config_path, get_included_files(), true)) {
+                        $real_wp_config_directory = realpath($wp_config_directory);
+                        $db["wp"]["wp_config_path"] = Utils::wp_join_unix_paths(
+                            Utils::trim_right_slash(
+                                $real_wp_config_directory !== false ? $real_wp_config_directory : $wp_config_directory,
+                                Utils::native_path_format()
+                            ),
+                            "wp-config.php"
+                        );
+                    }
+                }
                 if ($wp_load_error !== null) {
                     $db["wp"]["wp_load_error"] = $wp_load_error;
                 }

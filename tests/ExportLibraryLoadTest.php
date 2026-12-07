@@ -76,6 +76,116 @@ final class ExportLibraryLoadTest extends TestCase {
         }
     }
 
+    /**
+     * @dataProvider wpConfigLayouts
+     * @param array<string,string> $files    Relative path => contents, or `link:TARGET` for a symlink.
+     * @param string               $abspath  ABSPATH relative to the site directory, as WordPress defines it.
+     * @param string|null          $included Relative path of the config PHP has included.
+     * @param string|null          $expected Expected wp_config_path relative to the site directory.
+     */
+    public function testPreflightReportsTheWpConfigThatWpLoadLoaded(array $files, string $abspath, ?string $included, ?string $expected): void
+    {
+        $directory = sys_get_temp_dir() . '/preflight-wp-config-' . bin2hex(random_bytes(6));
+        mkdir($directory, 0700, true);
+        $directory = realpath($directory);
+        try {
+            foreach ($files as $relative_path => $contents) {
+                $path = $directory . '/' . $relative_path;
+                if (!is_dir(dirname($path))) {
+                    mkdir(dirname($path), 0700, true);
+                }
+                if (strpos($contents, 'link:') === 0) {
+                    if (!@symlink(substr($contents, strlen('link:')), $path)) {
+                        $this->markTestSkipped('Could not create a symlink.');
+                    }
+                    continue;
+                }
+                file_put_contents($path, $contents);
+            }
+            // phpcs:disable WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Generates PHP literals for the subprocess.
+            $script = "<?php\nrequire " . var_export(realpath(self::AUTOLOAD_PATH), true) . ";\n"
+                . 'require ' . var_export(realpath(__DIR__ . '/../lib/sqlite-database-integration/packages/mysql-on-sqlite/src/load.php'), true) . ";\n"
+                . 'require ' . var_export(realpath(self::EXPORT_PATH), true) . ";\n"
+                . <<<'PHP'
+            define('SQLITE_DB_DROPIN_VERSION', 'test');
+            $database = new WP_PDO_MySQL_On_SQLite('mysql-on-sqlite:path=:memory:;dbname=wordpress');
+            $database->exec('CREATE TABLE wp_options (option_id bigint PRIMARY KEY, option_name varchar(191), option_value longtext)');
+            $GLOBALS['@pdo'] = $database->get_connection()->get_pdo();
+            $GLOBALS['wpdb'] = (object) ['dbh' => $database, 'prefix' => 'wp_'];
+
+            PHP
+                . 'define("ABSPATH", ' . var_export($directory . '/' . $abspath . '/', true) . ");\n"
+                . ( $included !== null ? 'require ' . var_export($directory . '/' . $included, true) . ";\n" : '' )
+                . <<<'PHP'
+            ob_start();
+            $result = endpoint_preflight(['directory' => ABSPATH]);
+            ob_end_clean();
+            echo json_encode($result['stats']['database']['wp']['wp_config_path'], JSON_UNESCAPED_SLASHES);
+            PHP;
+            // phpcs:enable WordPress.PHP.DevelopmentFunctions.error_log_var_export
+            $result = $this->runPhpCode($script);
+            $this->assertSame(0, $result['status'], $result['output']);
+            $this->assertSame(
+                $expected === null ? null : $directory . '/' . $expected,
+                json_decode($result['output'], true, 512, JSON_THROW_ON_ERROR),
+                $result['output']
+            );
+        } finally {
+            $this->removePath($directory);
+        }
+    }
+
+    /** @return array[] Site files, ABSPATH, the included config, and the reported config path. */
+    public static function wpConfigLayouts(): array
+    {
+        $core = ['wordpress/wp-load.php' => '<?php', 'wordpress/wp-settings.php' => '<?php'];
+        return [
+            'config in ABSPATH' => [
+                $core + ['wordpress/wp-config.php' => '<?php', 'wp-config.php' => '<?php'],
+                'wordpress',
+                'wordpress/wp-config.php',
+                'wordpress/wp-config.php',
+            ],
+            'config in the parent of ABSPATH' => [
+                $core + ['wp-config.php' => '<?php'],
+                'wordpress',
+                'wp-config.php',
+                'wp-config.php',
+            ],
+            // wp-load.php looks beside ABSPATH as defined, not beside the
+            // directory a symlinked ABSPATH resolves to.
+            'config beside a symlinked ABSPATH' => [
+                [
+                    'shared/core/7.1/wp-load.php' => '<?php',
+                    'shared/core/7.1/wp-settings.php' => '<?php',
+                    'site/wordpress' => 'link:../shared/core/7.1',
+                    'site/wp-config.php' => '<?php',
+                ],
+                'site/wordpress',
+                'site/wp-config.php',
+                'site/wp-config.php',
+            ],
+            'parent that is another installation' => [
+                $core + ['wp-config.php' => '<?php', 'wp-settings.php' => '<?php'],
+                'wordpress',
+                'wp-config.php',
+                null,
+            ],
+            'config that preflight loads through wp-load.php' => [
+                ['wordpress/wp-load.php' => '<?php require __DIR__ . "/wp-config.php";', 'wordpress/wp-config.php' => '<?php'],
+                'wordpress',
+                null,
+                'wordpress/wp-config.php',
+            ],
+            'config that was not loaded' => [
+                $core + ['wordpress/wp-config.php' => '<?php'],
+                'wordpress',
+                null,
+                null,
+            ],
+        ];
+    }
+
     public function testNormalizePathListKeepsTheFilesystemRoot(): void
     {
         $export_path = realpath(self::EXPORT_PATH);

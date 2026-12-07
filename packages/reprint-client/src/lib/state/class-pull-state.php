@@ -33,6 +33,7 @@ class PullState
         'preflight.database.version' => '',
         'preflight.database.uses_spatial_reference_definitions' => null,
         'preflight.database.wp.table_prefix' => 'wp_',
+        'preflight.database.wp.wp_config_path' => null,
         'preflight.database.wp.paths_urls.abspath' => null,
         'preflight.database.wp.paths_urls.wp_admin_path' => null,
         'preflight.database.wp.paths_urls.wp_includes_path' => null,

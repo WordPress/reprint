@@ -926,18 +926,77 @@ class ImportClient
             $include_raw[] = ":wp-uploads:";
         }
 
+        $whole_source_tokens = [
+            ":wp-core:" => "selects WordPress core as a whole",
+            ":wp-config:" => "selects a single file",
+        ];
         foreach (["include" => $include_raw, "exclude" => $excluded_raw] as $option_name => $raw_sources) {
             foreach ($raw_sources as $raw_source) {
-                if (!is_string($raw_source) || strpos($raw_source, ":wp-core:") !== 0) {
-                    continue;
-                }
-                if ($raw_source !== ":wp-core:") {
+                foreach ($whole_source_tokens as $token => $selection) {
+                    if (!is_string($raw_source) || strpos($raw_source, $token) !== 0 || $raw_source === $token) {
+                        continue;
+                    }
                     throw new InvalidArgumentException(
                         // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- CLI option error, not HTML.
-                        ":wp-core: selects WordPress core as a whole and cannot be followed by a path; received --{$option_name}={$raw_source}."
+                        "{$token} {$selection} and cannot be followed by a path; received --{$option_name}={$raw_source}."
                     );
                 }
             }
+        }
+
+        if (in_array(":wp-config:", $include_raw, true) || in_array(":wp-config:", $excluded_raw, true)) {
+            $wp_config_path = $this->clean_preflight_path(
+                $this->get_state()->get('preflight.database.wp.wp_config_path')
+            );
+            if ($wp_config_path === null) {
+                // Older exporters always report null, and a current one does
+                // when it finds no included config. Then repeat wp-load.php's
+                // choice from the rest of preflight: ABSPATH/wp-config.php, or
+                // else the one in ABSPATH's parent. The WordPress roots list the
+                // searched directories that hold a wp-config.php; a directory
+                // preflight did not search counts as holding none. Unlike
+                // wp-load.php, this starts from ABSPATH with symlinks resolved,
+                // and it does not skip a parent that has wp-settings.php,
+                // because preflight does not report that file.
+                $abspath = $this->remote_path_tokens()["abspath"];
+                if ($abspath === null) {
+                    throw new InvalidArgumentException(
+                        "Cannot resolve token \":wp-config:\": ABSPATH is not available in preflight data. Run preflight first."
+                    );
+                }
+                // PHP's dirname() on Windows turns the Unix root into a backslash.
+                $parent_of_abspath = Utils::normalize_path(
+                    wp_join_unix_paths($abspath, ".."),
+                    $this->get_state()->remote_path_format()
+                );
+                $directories_with_wp_config = [];
+                $roots = $this->get_state()->get('preflight.wp_detect.roots');
+                foreach (is_array($roots) ? $roots : [] as $root) {
+                    if (is_array($root) && $this->clean_preflight_path($root["wp_config_path"] ?? null) !== null) {
+                        $directories_with_wp_config[] = $this->clean_preflight_path($root["path"] ?? null);
+                    }
+                }
+                if (in_array($abspath, $directories_with_wp_config, true)) {
+                    $wp_config_path = wp_join_unix_paths($abspath, "wp-config.php");
+                } elseif (in_array($parent_of_abspath, $directories_with_wp_config, true)) {
+                    $wp_config_path = wp_join_unix_paths($parent_of_abspath, "wp-config.php");
+                } else {
+                    throw new InvalidArgumentException(
+                        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- CLI option error, not HTML.
+                        "Cannot resolve token \":wp-config:\": preflight reports neither the wp-config.php WordPress loaded nor one in ABSPATH ({$abspath}) or its parent directory ({$parent_of_abspath})."
+                    );
+                }
+            }
+            $with_wp_config_path = static function (array $raw_sources) use ($wp_config_path): array {
+                return array_map(
+                    static function ($raw_source) use ($wp_config_path) {
+                        return $raw_source === ":wp-config:" ? $wp_config_path : $raw_source;
+                    },
+                    $raw_sources
+                );
+            };
+            $include_raw = $with_wp_config_path($include_raw);
+            $excluded_raw = $with_wp_config_path($excluded_raw);
         }
 
         $this->pull_only_files_with_path_prefixes = [];
@@ -16806,7 +16865,7 @@ if (
             'repeatable' => true,
             'help' => 'Restrict the file pull to SOURCE (a :token: like :wp-content: or :wp-uploads:, or an absolute ' .
                 'path to a directory or a single file); repeat for several. :wp-core: selects only the WordPress ' .
-                'core the site runs. Default pulls everything',
+                'core the site runs, and :wp-config: selects only the wp-config.php it loads. Default pulls everything',
             'commands' => ['pull-files', 'files-pull'],
             'aliases' => ['only'],
         ],
@@ -16817,7 +16876,8 @@ if (
             'placeholder' => 'SOURCE',
             'repeatable' => true,
             'help' => 'Omit SOURCE (a :token: like :wp-content: or :wp-uploads:, or an absolute path) from the file pull; ' .
-                'repeat for several. :wp-core: omits the WordPress core the site runs',
+                'repeat for several. :wp-core: omits the WordPress core the site runs, and :wp-config: omits the ' .
+                'wp-config.php it loads',
             'commands' => ['pull-files', 'files-pull'],
         ],
 

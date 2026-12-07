@@ -106,6 +106,16 @@ php reprint.phar pull-files "$URL" \
 
 This keeps `wp-config.php`, `.htaccess`, and every other site file next to core. With `--mode=mirror`, core files you placed locally are neither replaced nor deleted. On WP Cloud, other WordPress versions installed next to the one the site runs are still downloaded; add `--include=:wp-content:` to skip them. `:wp-core:` can't be both included and excluded.
 
+If you run the copy with your own `wp-config.php`, leave the source's out so the file with its database password and salts is not downloaded:
+
+```bash
+php reprint.phar pull-files "$URL" \
+  --private-key-path=./reprint-key.pem --state-dir="$STATE_DIR" --fs-root="$FS_ROOT" \
+  --exclude=:wp-config:
+```
+
+`:wp-config:` is the one `wp-config.php` file the site loads. WordPress's `wp-load.php` loads the file in ABSPATH, or else the one in ABSPATH's parent directory when that directory has no `wp-settings.php`. The source's preflight report names the file `wp-load.php` loaded. A source running an older Reprint server does not report it; Reprint then makes the same choice from the directories preflight searched, starting from ABSPATH with symlinks resolved and without the `wp-settings.php` check. If neither works, the token is an error rather than an empty selection. Files that `wp-config.php` itself requires, such as a separate secrets file, are not part of the token. With the source's config excluded, `flat-docroot` has none to link, and a `wp-config.php` already at `--flatten-to` stays as it is. A copy that an earlier pull without the exclusion downloaded is not removed, even with `--mode=mirror`, because mirror removes only local paths the current selection includes; delete it yourself. `:wp-config:` must be used whole. `--include=:wp-config:` pulls only that file.
+
 Low-level `files-pull` needs a completed operation cleared with `--abort` before starting another delta. Use `pull-files` if you want the client to handle repeat runs without that manual reset.
 
 Older callers can still use `--filter=essential-files` to omit uploads and low-level `--filter=skipped-earlier` to select only uploads. These are presets for the same path rules, not a separate skipped-file list. New integrations can use the explicit include and exclude options above.
