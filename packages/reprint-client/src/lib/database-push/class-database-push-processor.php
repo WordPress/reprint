@@ -153,6 +153,10 @@ class DatabasePushProcessor {
                             // The driver upgrades a database saved by an older
                             // version on connect, which a read-only source refuses
                             // with "attempt to write a readonly database".
+                            // @TODO: This refusal is a stopgap. Push from a snapshot
+                            // instead (VACUUM INTO a file in the push state directory,
+                            // then let the driver upgrade that copy), so a push works
+                            // whichever driver version last opened the local site.
                             try {
                                 $saved_driver_version = $sqlite->query('SELECT value FROM ' . WP_MySQL_On_SQLite::GLOBAL_VARIABLES_TABLE_NAME . " WHERE name = '" . WP_MySQL_On_SQLite::DRIVER_VERSION_VARIABLE_NAME . "'")->fetchColumn();
                             } catch (PDOException $error) {
