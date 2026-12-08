@@ -498,6 +498,134 @@ final class UnixSymlinkPathTest extends TestCase {
         return ['regular link' => ['regular'], 'intermediate link' => ['intermediate']];
     }
 
+    /**
+     * Preserve-local creates links through a directory link that a pull wrote.
+     *
+     * This is the WP Cloud layout: `srv/wordpress -> ../wordpress`, and a plugin
+     * links to `srv/wordpress/plugins/akismet/latest -> 5.7.2`. The pull writes
+     * `srv/wordpress` itself, so `latest` must be created through it on the
+     * first pull, and follow the source to `5.8.0` on a later pull. A
+     * `srv/wordpress` link that was in the filesystem root before the first
+     * pull keeps blocking both.
+     *
+     * @dataProvider directory_link_owners
+     * @param bool $local_link_existed Whether `srv/wordpress` was a local link before the first pull.
+     */
+    public function testPreserveLocalCreatesLinksThroughADirectoryLinkAPullWrote(bool $local_link_existed): void
+    {
+        $versions = $this->source . '/wordpress/plugins/akismet';
+        foreach (['5.7.2', '5.8.0'] as $version) {
+            mkdir($versions . '/' . $version, 0700, true);
+            file_put_contents($versions . '/' . $version . '/akismet.php', 'Akismet ' . $version);
+        }
+        symlink('5.7.2', $versions . '/latest');
+        mkdir($this->source . '/srv/htdocs/wp-content/plugins', 0700, true);
+        symlink('../wordpress', $this->source . '/srv/wordpress');
+        symlink('../../../wordpress/plugins/akismet/latest', $this->source . '/srv/htdocs/wp-content/plugins/akismet');
+        $this->assertSame('Akismet 5.7.2', file_get_contents($this->source . '/srv/htdocs/wp-content/plugins/akismet/akismet.php'));
+
+        $files = $this->root . '/files';
+        mkdir($files . '/wp-content', 0700, true);
+        file_put_contents($files . '/wp-content/local.txt', 'local');
+        $local_source = $files . $this->source;
+        if ($local_link_existed) {
+            // The version directories exist locally too, so only the link
+            // in the path keeps `latest` from being created.
+            mkdir($local_source . '/local-wordpress/plugins/akismet/5.7.2', 0700, true);
+            mkdir($local_source . '/local-wordpress/plugins/akismet/5.8.0', 0700, true);
+            mkdir($local_source . '/srv', 0700, true);
+            symlink('../local-wordpress', $local_source . '/srv/wordpress');
+        }
+
+        $wp_content = $this->source . '/srv/htdocs/wp-content';
+        $arguments = ['--include=' . $wp_content, '--remap', $wp_content, ':fs-root:/wp-content',
+            '--on-fs-root-nonempty=preserve-local'];
+        foreach (['5.7.2', '5.8.0'] as $version) {
+            if ($version === '5.8.0') {
+                // The index compares a link's ctime in whole seconds.
+                sleep(1);
+                unlink($versions . '/latest');
+                symlink('5.8.0', $versions . '/latest');
+                $this->pull_files(array_merge($arguments, ['--abort']));
+            }
+            $this->pull_files($arguments);
+
+            $this->assertSame('Akismet ' . $version, file_get_contents($local_source . '/wordpress/plugins/akismet/' . $version . '/akismet.php'));
+            if ($local_link_existed) {
+                $this->assertSame('../local-wordpress', readlink($local_source . '/srv/wordpress'));
+                $this->assertFalse(is_link($local_source . '/local-wordpress/plugins/akismet/latest'),
+                    'A link that was in the filesystem root before the first pull must not be written through.');
+            } else {
+                $this->assertSame($version, readlink($local_source . '/wordpress/plugins/akismet/latest'));
+                $this->assertSame('Akismet ' . $version, file_get_contents($files . '/wp-content/plugins/akismet/akismet.php'));
+            }
+        }
+    }
+
+    /** @return array[] Whether a local link sat where the pull writes `srv/wordpress`. */
+    public static function directory_link_owners(): array
+    {
+        return ['link the pull wrote' => [false], 'link that existed locally' => [true]];
+    }
+
+    /**
+     * Preserve-local writes remapped parts through a directory link a pull wrote, and not through a local one.
+     *
+     * `--remap` can place a source directory below the local path of a pulled
+     * link. Its file, empty directory, and symlink then land in the link's
+     * target, which the pull also wrote, and a later pull updates the file
+     * there. When a local link sat at that path before the first pull, none
+     * of them is written through it.
+     *
+     * @dataProvider directory_link_owners
+     * @param bool $local_link_existed Whether `site/linked` was a local link before the first pull.
+     */
+    public function testPreserveLocalWritesRemappedPartsThroughALinkAPullWrote(bool $local_link_existed): void
+    {
+        mkdir($this->source . '/site', 0700, true);
+        mkdir($this->source . '/content', 0700, true);
+        file_put_contents($this->source . '/content/index.php', 'content');
+        symlink('../content', $this->source . '/site/linked');
+        // Sorts after `site`, so the link exists before these parts arrive.
+        mkdir($this->source . '/zz-extra/empty', 0700, true);
+        file_put_contents($this->source . '/zz-extra/extra.txt', 'extra');
+        symlink('extra.txt', $this->source . '/zz-extra/extra-link');
+
+        $files = $this->root . '/files';
+        mkdir($files . '/site', 0700, true);
+        file_put_contents($files . '/site/local.txt', 'local');
+        if ($local_link_existed) {
+            mkdir($files . '/local-content', 0700, true);
+            symlink('../local-content', $files . '/site/linked');
+        }
+
+        $arguments = ['--include=' . $this->source . '/site', '--include=' . $this->source . '/zz-extra',
+            '--on-fs-root-nonempty=preserve-local',
+            '--remap', $this->source . '/site', ':fs-root:/site',
+            '--remap', $this->source . '/content', ':fs-root:/content',
+            '--remap', $this->source . '/zz-extra', ':fs-root:/site/linked/extra'];
+        foreach (['extra', 'changed extra'] as $extra) {
+            if ($extra === 'changed extra') {
+                // The index compares ctime in whole seconds.
+                sleep(1);
+                file_put_contents($this->source . '/zz-extra/extra.txt', $extra);
+                $this->pull_files(array_merge($arguments, ['--abort']));
+            }
+            $this->pull_files($arguments);
+
+            if ($local_link_existed) {
+                $this->assertSame('../local-content', readlink($files . '/site/linked'));
+                $this->assertSame(['.', '..'], scandir($files . '/local-content'),
+                    'Nothing may be written through a link that was in the filesystem root before the first pull.');
+            } else {
+                $this->assertSame('content', file_get_contents($files . '/site/linked/index.php'));
+                $this->assertSame($extra, file_get_contents($files . '/content/extra/extra.txt'));
+                $this->assertSame($extra, file_get_contents($files . '/content/extra/extra-link'));
+                $this->assertDirectoryExists($files . '/content/extra/empty');
+            }
+        }
+    }
+
     /** An empty source directory can map directly onto the existing filesystem root. */
     public function testEmptyDirectoryCanMapToTheFilesystemRoot(): void
     {

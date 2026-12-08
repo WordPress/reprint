@@ -593,6 +593,20 @@ class ImportClient
      */
     private $next_remote_index_prefix_cache = [];
 
+    /**
+     * Links a pull wrote, which preserve-local may create content through.
+     *
+     * Keyed by link path with its parent directory resolved; the value is the
+     * link value. Filled as this process creates links, or finds a link that
+     * the remote index records as pulled and that has the value this pull
+     * would write. Intermediate links are visited in path order, so a parent
+     * link is known before the links below it. A resumed process starts empty
+     * and relies on the remote index records again.
+     *
+     * @var array<string,string>
+     */
+    private $links_written_by_pull = [];
+
     /** @var int|null Current step in a multi-step pipeline (1-indexed). Set via --step. */
     private $pipeline_step = null;
 
@@ -5495,23 +5509,29 @@ class ImportClient
                     continue;
                 }
 
-                // Already correct — skip
-                if (LocalLink::has_value($local_absolute_path, $symlink_target)) {
-                    continue;
-                }
-
                 // These links are recreated after file fetching, outside its
                 // preserve-local checks. Apply the same rule before changing paths:
                 // a link where an earlier pull recorded a link is one Reprint created.
                 while ($remote_index_entry !== null && strcmp($remote_index_entry["path"], $remote_absolute_path) < 0) {
                     $remote_index_entry = $remote_index_reader->next_entry();
                 }
-                $replaces_recorded_link = $this->fs_root_nonempty_behavior === 'preserve-local'
-                    && LocalLink::is_link($local_absolute_path)
-                    && !$this->path_traverses_symlink(dirname($local_absolute_path))
-                    && $remote_index_entry !== null
+                $remote_index_records_pulled_link = $remote_index_entry !== null
                     && $remote_index_entry["path"] === $remote_absolute_path
                     && $remote_index_entry["type"] === "link";
+
+                // Already correct — skip. A recorded one is the pull's, so
+                // later links below it may be created through it.
+                if (LocalLink::has_value($local_absolute_path, $symlink_target)) {
+                    if ($remote_index_records_pulled_link) {
+                        $this->remember_link_a_pull_wrote($local_absolute_path, $symlink_target);
+                    }
+                    continue;
+                }
+
+                $replaces_recorded_link = $this->fs_root_nonempty_behavior === 'preserve-local'
+                    && LocalLink::is_link($local_absolute_path)
+                    && !$this->path_traverses_symlink_no_pull_wrote(dirname($local_absolute_path))
+                    && $remote_index_records_pulled_link;
                 $skip_reason = $replaces_recorded_link ? null : $this->should_skip_for_preserve_local($remote_absolute_path);
                 if ($skip_reason !== null) {
                     $this->audit_log($skip_reason, true);
@@ -5552,6 +5572,7 @@ class ImportClient
 
                 if (LocalLink::create_symlink($symlink_target, $local_absolute_path)) {
                     $created++;
+                    $this->remember_link_a_pull_wrote($local_absolute_path, $symlink_target);
                     $this->pull_index_journal->record_remote_upsert(
                         $remote_absolute_path,
                         (int) ($next_remote_index_entry["ctime"] ?? 0),
@@ -12951,7 +12972,7 @@ class ImportClient
             // directories, and symlinked parents still belong to the local layout.
             if ($this->fs_root_nonempty_behavior === 'preserve-local'
                 && ( !is_file($local_absolute_path) || LocalLink::is_link($local_absolute_path)
-                    || $this->path_traverses_symlink(dirname($local_absolute_path)) )) {
+                    || $this->path_traverses_symlink_no_pull_wrote(dirname($local_absolute_path)) )) {
                 $skip_reason = $this->should_skip_for_preserve_local($path);
                 if ($skip_reason !== null) {
                     $this->skip_file_chunk($context, $path, $is_last, $skip_reason);
@@ -13262,11 +13283,15 @@ class ImportClient
     }
 
     /**
-     * Check whether any component of the path (between the filesystem root
-     * and the remote absolute path) is a symlink. In preserve-local mode this is used
-     * to prevent creating new content through symlinked directories — their
-     * contents belong to shared hosting infrastructure and must not be
-     * modified.
+     * In preserve-local mode, returns why a remote path must not be written locally.
+     *
+     * Something already exists at the local path, its directory is not
+     * writable, or a component of that directory is a symlink that no pull
+     * wrote. Such a symlink's contents belong to shared hosting infrastructure
+     * and must not be modified.
+     *
+     * @param string $remote_absolute_path Remote path about to be written.
+     * @return string|null Audit message for the skip, or null to write.
      */
     private function should_skip_for_preserve_local(string $remote_absolute_path): ?string
     {
@@ -13287,41 +13312,102 @@ class ImportClient
         }
 
         // Skip if parent directory is not writable or if any directory component
-        // in the path is a symlink.  We never create new files through symlinks —
-        // the symlink and its target contents are shared hosting infrastructure.
+        // in the path is a symlink that no pull wrote.  We never create new files
+        // through such symlinks — the symlink and its target contents are shared
+        // hosting infrastructure.
         $dir = dirname($local_absolute_path);
         if (is_dir($dir) && !is_writable($dir)) {
             return "PRESERVE-LOCAL skip file (dir not writable): {$remote_absolute_path}";
         }
-        if ($this->path_traverses_symlink($dir)) {
+        if ($this->path_traverses_symlink_no_pull_wrote($dir)) {
             return "PRESERVE-LOCAL skip file (symlink in path): {$remote_absolute_path}";
         }
 
         return null;
     }
 
-    private function path_traverses_symlink(string $path): bool
+    /**
+     * Checks whether a local directory is reached through a link that no pull wrote.
+     *
+     * Preserve-local never creates content through such a link: it and its
+     * target belong to the host, like shared plugin and core directories. A
+     * link this process wrote, or found recorded as pulled with the value it
+     * would write, is followed instead, and the walk continues from its
+     * target. That target must lie under the filesystem root, so a followed
+     * link never leads a write outside it. For example, on WP Cloud the pull writes
+     * `srv/wordpress -> ../wordpress` and then
+     * `srv/wordpress/plugins/akismet/latest`.
+     *
+     * @param string $local_directory Local directory that would receive the write.
+     */
+    private function path_traverses_symlink_no_pull_wrote(string $local_directory): bool
     {
-        $root = $this->filesystem_root;
-        $relative = Utils::relative_path_under($path, $root);
+        $path_format = Utils::native_path_format();
+        $root = Utils::normalize_path_separators($this->filesystem_root, $path_format);
+        $relative = Utils::relative_path_under(Utils::normalize_path_separators($local_directory, $path_format), $root);
         if ($relative === null || $relative === "") {
             return false;
         }
 
+        $remaining_parts = explode("/", $relative);
         $current = $root;
-        foreach (explode("/", $relative) as $part) {
+        $links_followed = 0;
+        while ($remaining_parts !== []) {
+            $part = array_shift($remaining_parts);
             if ($part === "") {
                 continue;
             }
             $current = wp_join_unix_paths($current, $part);
             if (LocalLink::is_link($current)) {
-                return true;
+                // 40 matches the Linux limit on links followed in one lookup.
+                $link_value = $this->links_written_by_pull[$this->resolved_link_key($current)] ?? null;
+                if ($link_value === null || ++$links_followed > 40) {
+                    return true;
+                }
+                $relative_target = Utils::relative_path_under(
+                    Utils::resolve_symlink_target_path($current, $link_value, $path_format),
+                    $root
+                );
+                if ($relative_target === null) {
+                    return true;
+                }
+                $remaining_parts = array_merge(explode("/", $relative_target), $remaining_parts);
+                $current = $root;
+                continue;
             }
             if (!file_exists($current)) {
                 break;
             }
         }
         return false;
+    }
+
+    /**
+     * Remembers a link this pull wrote, or found with the value it would write.
+     *
+     * @param string $local_link_path  Local path of the link.
+     * @param string $local_link_value Value the link has.
+     */
+    private function remember_link_a_pull_wrote(string $local_link_path, string $local_link_value): void
+    {
+        $this->links_written_by_pull[$this->resolved_link_key($local_link_path)] = $local_link_value;
+    }
+
+    /**
+     * Spells a local link path with its parent directory resolved.
+     *
+     * The same link can be reached through another link, such as
+     * `srv/wordpress/plugins` and `wordpress/plugins`, so links are compared
+     * by this spelling.
+     *
+     * @param string $local_link_path Local path of a link, which need not exist.
+     */
+    private function resolved_link_key(string $local_link_path): string
+    {
+        return wp_join_unix_paths(
+            $this->resolve_local_path_with_missing_tail(dirname($local_link_path)),
+            basename($local_link_path)
+        );
     }
 
     /**
@@ -13379,15 +13465,17 @@ class ImportClient
             }
             $current = wp_join_unix_paths($current, $part);
 
-            if (LocalLink::is_link($current)) {
-                if ($this->fs_root_nonempty_behavior === 'preserve-local') {
-                    // Never create directories through symlinks — the symlink
-                    // and its target contents are shared hosting infrastructure
-                    // that must not be modified.
+            if (LocalLink::is_link($current) && $this->fs_root_nonempty_behavior === 'preserve-local') {
+                // Never create directories through a symlink no pull wrote —
+                // the symlink and its target contents are shared hosting
+                // infrastructure that must not be modified. A link a pull
+                // wrote leads to a directory under the filesystem root.
+                if ($this->path_traverses_symlink_no_pull_wrote($current)) {
                     throw new PreserveLocalSkipException(
                         "PRESERVE-LOCAL: symlink in directory path: {$current}",
                     );
                 }
+            } elseif (LocalLink::is_link($current)) {
                 $this->audit_log(
                     "Removing symlink blocking directory: {$current}",
                     true,
@@ -13467,8 +13555,8 @@ class ImportClient
 
         // In preserve-local mode, if the directory already exists (as a real
         // directory or via a symlink to a directory), keep it as-is.
-        // Also skip if any parent component is a symlink — we never create
-        // new directories through symlinked paths.
+        // Also skip if the path, or any parent component, is a symlink that
+        // no pull wrote — we never create new directories through those.
         if ($this->fs_root_nonempty_behavior === 'preserve-local') {
             if (is_dir($local_absolute_path)) {
                 $this->audit_log("PRESERVE-LOCAL skip directory (exists): {$remote_absolute_path}", true);
@@ -13478,7 +13566,10 @@ class ImportClient
                 }
                 return;
             }
-            if ($this->path_traverses_symlink($local_absolute_path)) {
+            if (
+                LocalLink::is_link($local_absolute_path)
+                || $this->path_traverses_symlink_no_pull_wrote(dirname($local_absolute_path))
+            ) {
                 $this->audit_log("PRESERVE-LOCAL skip directory (symlink in path): {$remote_absolute_path}", true);
                 $this->emit_skip_progress($remote_absolute_path);
                 if ($ctime > 0) {
@@ -13579,8 +13670,8 @@ class ImportClient
         // a regular file counts there too; directories never count. The
         // remote index, not the fetch list, decides, because the source may
         // send a part nobody requested. Also skip if any parent component is
-        // a symlink — we never create new content through symlinked
-        // directories.
+        // a symlink that no pull wrote — we never create new content through
+        // those.
         if ($this->fs_root_nonempty_behavior === 'preserve-local') {
             if (file_exists($local_absolute_path) || LocalLink::is_link($local_absolute_path)) {
                 if (LocalLink::has_value($local_absolute_path, $target_for_local)) {
@@ -13591,6 +13682,7 @@ class ImportClient
                     // A link no pull recorded is never adopted this way.
                     if ($ctime > 0 && $this->remote_index_records_pulled_link($path)) {
                         $this->pull_index_journal->record_remote_upsert($path, $ctime, strlen($target), "link", $local_absolute_path);
+                        $this->remember_link_a_pull_wrote($local_absolute_path, $target_for_local);
                         $this->audit_log("Symlink unchanged: {$path} -> {$target_for_local}", false);
                         $this->output_progress([
                             "type" => "symlink",
@@ -13612,7 +13704,7 @@ class ImportClient
                     return;
                 }
             }
-            if ($this->path_traverses_symlink(dirname($local_absolute_path))) {
+            if ($this->path_traverses_symlink_no_pull_wrote(dirname($local_absolute_path))) {
                 $this->audit_log("PRESERVE-LOCAL skip symlink (symlink in path): {$path} -> {$target}", true);
                 $this->emit_skip_progress($path);
                 return;
@@ -13726,6 +13818,8 @@ class ImportClient
             ]);
             return;
         }
+
+        $this->remember_link_a_pull_wrote($local_absolute_path, $local_link_value);
 
         // touch() follows the link, changes its target's mtime, and can create
         // an empty file where a later intermediate symlink needs to go. Keep
