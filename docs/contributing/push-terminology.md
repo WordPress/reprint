@@ -51,7 +51,10 @@ local relative path to a document-root-relative path.
 
 - A **remote index** records remote absolute paths and remote-observed type,
   size, and ctime for pull operations already accounted for in the filesystem
-  root. Use `$remote_index_file`.
+  root. Use `$remote_index_file`. An entry for a link files-pull wrote also
+  records the source's **link value**, the raw value the source sent, in
+  `link_value_b64`, even when the local link holds another value. Entries
+  written before this field existed lack it; their link value is unknown.
 - A **next remote index** is the snapshot of the remote paths selected for the
   current pull. Its entries use remote absolute paths and remote-observed
   metadata. Use `$next_remote_index_file`.

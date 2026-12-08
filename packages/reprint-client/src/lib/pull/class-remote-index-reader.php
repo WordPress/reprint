@@ -28,10 +28,17 @@ use WordPress\Reprint\Server\Utils;
  * The `intermediate` marker is retained for consumers that must treat
  * intermediate symlinks apart from content. Only `remote-index.next.jsonl`
  * carries it: the pull journal rebuilds the retained `remote-index.jsonl` from
- * path, ctime, size, and type alone, so entries read from that file never
- * report the marker. Other raw-record fields, such as `target`, are
- * deliberately omitted. Callers which need a symlink target read the raw
- * symlink records instead. This reader also does not read `local_index.jsonl`:
+ * path, ctime, size, type, and link value alone, so entries read from that
+ * file never report the marker.
+ *
+ * Only the retained `remote-index.jsonl` carries `link_value_b64`: the link
+ * value the source sent when files-pull wrote the link. next_entry() decodes
+ * it into `link_value`. Entries written before files-pull saved link values
+ * lack it, and their link value is unknown. Change detection compares type,
+ * size, and ctime only, so the field never marks a path as changed.
+ *
+ * Other raw-record fields, such as `target`, are deliberately omitted.
+ * Callers which need a symlink target read the raw symlink records instead. This reader also does not read `local_index.jsonl`:
  * that relative-path format has an optional `empty` field and remains owned by
  * PushPlan and the local-index merge helpers.
  *
@@ -162,6 +169,8 @@ class RemoteIndexReader
      *     @type int    $size  Size in bytes.
      *     @type string $type  `file`, `dir`, or `link`.
      *     @type true   $intermediate Present for intermediate symlinks; next index only.
+     *     @type string $link_value   Link value the source sent. Present only
+     *                                when the remote index recorded one.
      * }
      * @throws RuntimeException When a non-blank line is not a decodable index
      *                          entry.
@@ -256,6 +265,8 @@ class RemoteIndexReader
      *     @type int    $size  Size in bytes.
      *     @type string $type  `file`, `dir`, or `link`.
      *     @type true   $intermediate Present for intermediate symlinks; next index only.
+     *     @type string $link_value   Link value the source sent. Present only
+     *                                when the remote index recorded one.
      * }
      * @throws RuntimeException When the line or base64 path is malformed.
      * @throws InvalidArgumentException When the decoded path is not a valid
@@ -285,6 +296,15 @@ class RemoteIndexReader
         ];
         if (!empty($data["intermediate"])) {
             $entry["intermediate"] = true;
+        }
+        if (array_key_exists("link_value_b64", $data)) {
+            $link_value = is_string($data["link_value_b64"])
+                ? base64_decode($data["link_value_b64"], true)
+                : false;
+            if ($link_value === false || $link_value === "") {
+                throw new RuntimeException("Invalid index link value for {$path}: expected non-empty base64");
+            }
+            $entry["link_value"] = $link_value;
         }
         return $entry;
     }

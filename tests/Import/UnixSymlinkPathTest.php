@@ -492,6 +492,65 @@ final class UnixSymlinkPathTest extends TestCase {
         $this->assertSame('remote cache', file_get_contents($files . '/site/drop-ins/remote-cache.php'));
     }
 
+    /**
+     * The remote index keeps each link's value from the source, not the value written locally.
+     *
+     * The plugin link's absolute value is rewritten by `--remap`, the
+     * intermediate `latest` link is recreated after the fetch, and the file link
+     * keeps its relative value. A later pull of the unchanged links keeps the
+     * recorded values.
+     */
+    public function testRemoteIndexKeepsTheSourceLinkValues(): void
+    {
+        $versions = $this->root . '/shared/akismet';
+        mkdir($versions . '/5.3', 0700, true);
+        file_put_contents($versions . '/5.3/akismet.php', 'Akismet 5.3');
+        symlink('5.3', $versions . '/latest');
+        mkdir($this->source . '/plugins', 0700, true);
+        mkdir($this->source . '/drop-ins', 0700, true);
+        file_put_contents($this->source . '/drop-ins/remote-cache.php', 'remote cache');
+        symlink($versions . '/latest', $this->source . '/plugins/akismet');
+        symlink('../drop-ins/remote-cache.php', $this->source . '/plugins/object-cache.php');
+
+        $arguments = ['--include=' . $this->source,
+            '--remap', $this->source, ':fs-root:/site', '--remap', $this->root . '/shared', ':fs-root:/shared'];
+        $this->pull_files($arguments);
+        $files = $this->root . '/files';
+        $this->assertSame('../../shared/akismet/latest', readlink($files . '/site/plugins/akismet'),
+            'The --remap rewrite must change the local value of the plugin link.');
+        $this->assertSame('Akismet 5.3', file_get_contents($files . '/site/plugins/akismet/akismet.php'));
+
+        $expected_link_values = [
+            $versions . '/latest' => '5.3',
+            $this->source . '/plugins/akismet' => $versions . '/latest',
+            $this->source . '/plugins/object-cache.php' => '../drop-ins/remote-cache.php',
+        ];
+        $this->assertSame($expected_link_values, $this->remote_index_link_values());
+
+        $this->pull_files(array_merge($arguments, ['--abort']));
+        $this->pull_files($arguments);
+        $this->assertSame($expected_link_values, $this->remote_index_link_values());
+    }
+
+    /**
+     * Reads the link entries of the saved remote index.
+     *
+     * @return array<string,string|null> Link value by remote absolute path, or null when none is recorded.
+     */
+    private function remote_index_link_values(): array
+    {
+        $remote_index_files = glob($this->root . '/state/remotes/*/pull/remote-index.jsonl');
+        $this->assertCount(1, $remote_index_files);
+        $link_values = [];
+        foreach (file($remote_index_files[0], FILE_IGNORE_NEW_LINES) as $line) {
+            $entry = \RemoteIndexReader::decode_index_line($line, 'unix');
+            if ($entry['type'] === 'link') {
+                $link_values[$entry['path']] = $entry['link_value'] ?? null;
+            }
+        }
+        return $link_values;
+    }
+
     /** @return array[] Which source link changes between the two pulls. */
     public static function own_link_kinds(): array
     {

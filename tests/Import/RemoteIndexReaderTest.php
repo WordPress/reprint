@@ -163,6 +163,86 @@ final class RemoteIndexReaderTest extends TestCase
         \RemoteIndexReader::decode_index_line($line, 'unix');
     }
 
+    /** A link entry decodes its source value; an entry written before link values were saved has none. */
+    public function testLinkValueIsDecodedWhenPresentAndUnknownWhenAbsent(): void
+    {
+        $value = "../../wordpress/plugins/akismet/latest\xff";
+        $line = json_encode([
+            'path' => base64_encode('/srv/htdocs/wp-content/plugins/akismet'),
+            'ctime' => 10,
+            'size' => 38,
+            'type' => 'link',
+            'link_value_b64' => base64_encode($value),
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $this->assertSame(
+            [
+                'path' => '/srv/htdocs/wp-content/plugins/akismet',
+                'ctime' => 10,
+                'size' => 38,
+                'type' => 'link',
+                'link_value' => $value,
+            ],
+            \RemoteIndexReader::decode_index_line($line, 'unix')
+        );
+
+        $old_format_entry = \RemoteIndexReader::decode_index_line(
+            $this->indexLine('/srv/htdocs/wp-content/plugins/akismet', 10, 38, 'link'),
+            'unix'
+        );
+        $this->assertSame('link', $old_format_entry['type']);
+        $this->assertArrayNotHasKey('link_value', $old_format_entry);
+    }
+
+    public function testCorruptLinkValueIsRejected(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Invalid index link value for /site/link');
+
+        \RemoteIndexReader::decode_index_line(
+            '{"path":"' . base64_encode('/site/link') . '","ctime":1,"size":1,"type":"link","link_value_b64":"not base64!"}',
+            'unix'
+        );
+    }
+
+    /**
+     * The next remote index has no link values. A remote index entry which
+     * records one is still unchanged when type, size, and ctime match, so the
+     * field never schedules a download by itself.
+     */
+    public function testLinkValueDoesNotMakeAnUnchangedLinkDiffer(): void
+    {
+        $remote_index_path = $this->root . '/remote-index.jsonl';
+        $next_remote_index_path = $this->root . '/remote-index.next.jsonl';
+        file_put_contents($remote_index_path, json_encode([
+            'path' => base64_encode('/site/link'),
+            'ctime' => 10,
+            'size' => 6,
+            'type' => 'link',
+            'link_value_b64' => base64_encode('target'),
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
+        file_put_contents($next_remote_index_path, json_encode([
+            'path' => base64_encode('/site/link'),
+            'ctime' => 10,
+            'size' => 6,
+            'type' => 'link',
+            'target' => base64_encode('/site/target'),
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
+
+        $index_diff = \FileIndexDiffProcessor::create(
+            $remote_index_path,
+            $next_remote_index_path,
+            static fn(string $line): array => \RemoteIndexReader::decode_index_line($line, 'unix')
+        );
+        try {
+            $this->assertTrue($index_diff->next_path());
+            $this->assertSame('/site/link', $index_diff->get_path());
+            $this->assertSame('unchanged', $index_diff->get_path_transition());
+            $this->assertFalse($index_diff->next_path());
+        } finally {
+            $index_diff->close();
+        }
+    }
+
     private function indexLine(
         string $path,
         int $ctime,

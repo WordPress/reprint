@@ -45,6 +45,13 @@ require_once __DIR__ . '/../class-local-link.php';
  * become the local index entry. The local type, size, and ctime come from
  * lstat() after files-pull changes the local path.
  *
+ * A `+` record for a link also carries `remote_link_value_b64`: the base64
+ * link value the source sent in the part's `x-symlink-target` header. It
+ * becomes the remote index entry's `link_value_b64`. The local link may hold
+ * another value, for example after a `--remap` rewrite or on Windows, so the
+ * local value cannot stand in for it. Records written before this field
+ * existed lack it, and so do the remote index entries built from them.
+ *
  * A `-` record removes a path. This record removes it only from the remote
  * index:
  *
@@ -72,6 +79,11 @@ require_once __DIR__ . '/../class-local-link.php';
  *
  *     local index:
  *     {"path":"ZmlsZS50eHQ=","ctime":12,"size":4,"type":"file"}
+ *
+ * A link's remote index entry also keeps the source's link value, here
+ * `file.txt`:
+ *
+ *     {"path":"L3Nydi9zaXRlL2xpbms=","ctime":10,"size":0,"type":"link","link_value_b64":"ZmlsZS50eHQ="}
  *
  * ## Saving and applying records
  *
@@ -284,6 +296,8 @@ class PullIndexJournal
      * @param string|null $local_absolute_path   Local path after the pull, or
      *                                           null to update only the remote
      *                                           index.
+     * @param string|null $remote_link_value     Link value the source sent for
+     *                                           a link, or null when unknown.
      * @throws RuntimeException When the local path cannot be read or the
      *                          record cannot be written.
      */
@@ -292,7 +306,8 @@ class PullIndexJournal
         int $remote_path_ctime,
         int $remote_path_size,
         string $remote_path_type,
-        ?string $local_absolute_path = null
+        ?string $local_absolute_path = null,
+        ?string $remote_link_value = null
     ): void {
         $pull_index_wal_record = [
             "op" => "+",
@@ -301,6 +316,9 @@ class PullIndexJournal
             "remote_path_size" => $remote_path_size,
             "remote_path_type" => $remote_path_type,
         ];
+        if ($remote_link_value !== null) {
+            $pull_index_wal_record["remote_link_value_b64"] = base64_encode($remote_link_value);
+        }
         if ($local_absolute_path !== null) {
             clearstatcache(true, $local_absolute_path);
         }
@@ -506,13 +524,19 @@ class PullIndexJournal
         }
 
         $write_remote_index_entry = function ($remote_index_destination_file_handle, array $remote_index_entry_to_write): void {
+            $remote_index_record = [
+                "path" => base64_encode($remote_index_entry_to_write["path"]),
+                "ctime" => (int) $remote_index_entry_to_write["ctime"],
+                "size" => (int) $remote_index_entry_to_write["size"],
+                "type" => (string) $remote_index_entry_to_write["type"],
+            ];
+            // A kept entry and an applied update both carry the source's link
+            // value when one was recorded; otherwise it stays unknown.
+            if (isset($remote_index_entry_to_write["link_value"])) {
+                $remote_index_record["link_value_b64"] = base64_encode($remote_index_entry_to_write["link_value"]);
+            }
             $remote_index_json_line = json_encode(
-                [
-                    "path" => base64_encode($remote_index_entry_to_write["path"]),
-                    "ctime" => (int) $remote_index_entry_to_write["ctime"],
-                    "size" => (int) $remote_index_entry_to_write["size"],
-                    "type" => (string) $remote_index_entry_to_write["type"],
-                ],
+                $remote_index_record,
                 JSON_UNESCAPED_SLASHES,
             );
             if ($remote_index_json_line !== false) {
@@ -728,6 +752,9 @@ class PullIndexJournal
                     "remote_path_size" => $remote_index_update["size"],
                     "remote_path_type" => $remote_index_update["type"],
                 ];
+            if (isset($remote_index_update["link_value"])) {
+                $remote_index_update_record["remote_link_value_b64"] = base64_encode($remote_index_update["link_value"]);
+            }
             $remote_index_update_record["remote_absolute_path_b64"] = base64_encode($remote_index_update["path"]);
             fwrite(
                 $remote_index_updates_handle,
@@ -787,6 +814,9 @@ class PullIndexJournal
      *     @type int    $remote_path_ctime        Remote ctime. Present for `+`.
      *     @type int    $remote_path_size         Remote size. Present for `+`.
      *     @type string $remote_path_type         Remote type. Present for `+`.
+     *     @type string $remote_link_value_b64    Base64 link value the source
+     *                                             sent. Present for a link `+`
+     *                                             when known.
      *     @type string $local_relative_path_b64  Base64 local relative path
      *                                             when the local index must
      *                                             change.
@@ -868,6 +898,8 @@ class PullIndexJournal
      *     @type int         $ctime  Remote ctime, or zero for a deletion.
      *     @type int         $size   Remote size, or zero for a deletion.
      *     @type string|null $type   Remote type, or null for a deletion.
+     *     @type string      $link_value Link value the source sent. Present
+     *                                   only for a `+` record which has one.
      * }
      * @throws RuntimeException When a complete record or its remote path is
      *                          invalid.
@@ -930,13 +962,25 @@ class PullIndexJournal
                 ];
             }
             if ($pull_index_wal_operation === "+") {
-                return [
+                $remote_index_update = [
                     "path" => $remote_absolute_path,
                     "delete" => false,
                     "ctime" => (int) ($pull_index_wal_record["remote_path_ctime"] ?? 0),
                     "size" => (int) ($pull_index_wal_record["remote_path_size"] ?? 0),
                     "type" => (string) ($pull_index_wal_record["remote_path_type"] ?? "file"),
                 ];
+                if (array_key_exists("remote_link_value_b64", $pull_index_wal_record)) {
+                    $remote_link_value = is_string($pull_index_wal_record["remote_link_value_b64"])
+                        ? base64_decode($pull_index_wal_record["remote_link_value_b64"], true)
+                        : false;
+                    if ($remote_link_value === false || $remote_link_value === "") {
+                        throw new RuntimeException(
+                            "Invalid pull index WAL remote link value for {$remote_absolute_path}: expected non-empty base64."
+                        );
+                    }
+                    $remote_index_update["link_value"] = $remote_link_value;
+                }
+                return $remote_index_update;
             }
         }
         return null;
@@ -960,6 +1004,8 @@ class PullIndexJournal
      *     @type int         $ctime  Remote ctime, or zero for a deletion.
      *     @type int         $size   Remote size, or zero for a deletion.
      *     @type string|null $type   Remote type, or null for a deletion.
+     *     @type string      $link_value Link value the source sent. Present
+     *                                   only for a `+` record which has one.
      * }
      * @throws RuntimeException When a complete WAL record is invalid.
      */

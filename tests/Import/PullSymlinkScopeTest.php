@@ -688,6 +688,7 @@ final class PullSymlinkScopeTest extends TestCase
         if ($recorded) {
             $this->assertSame([[
                 'path' => base64_encode('/plugin'), 'ctime' => 1234567890, 'size' => strlen('target'), 'type' => 'link',
+                'link_value_b64' => base64_encode('target'),
             ]], $remote_index_entries);
         } else {
             $this->assertSame([], $remote_index_entries, 'A link no pull recorded must not be adopted.');
