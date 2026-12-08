@@ -46,11 +46,15 @@ require_once __DIR__ . '/../class-local-link.php';
  * lstat() after files-pull changes the local path.
  *
  * A `+` record for a link also carries `remote_link_value_b64`: the base64
- * link value the source sent in the part's `x-symlink-target` header. It
- * becomes the remote index entry's `link_value_b64`. The local link may hold
- * another value, for example after a `--remap` rewrite or on Windows, so the
- * local value cannot stand in for it. Records written before this field
- * existed lack it, and so do the remote index entries built from them.
+ * link value the source has. A link part sends it in the `x-symlink-target`
+ * header. An intermediate link is never sent as a part; its value is the
+ * next remote index entry's `target`, which the source reads with readlink()
+ * while walking the parents of a followed link's target. It becomes the
+ * remote index entry's `link_value_b64`. The local link may hold another
+ * value, for example after a `--remap` rewrite or on Windows, so the local
+ * value cannot stand in for it. Records written before this field existed
+ * lack it, and so do the remote index entries built from them until a later
+ * pull writes the link again.
  *
  * A `-` record removes a path. This record removes it only from the remote
  * index:

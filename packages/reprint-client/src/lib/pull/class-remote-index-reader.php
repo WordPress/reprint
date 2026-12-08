@@ -32,14 +32,15 @@ use WordPress\Reprint\Server\Utils;
  * file never report the marker.
  *
  * Only the retained `remote-index.jsonl` carries `link_value_b64`: the link
- * value the source sent when files-pull wrote the link. next_entry() decodes
- * it into `link_value`. Entries written before files-pull saved link values
- * lack it, and their link value is unknown. Change detection compares type,
- * size, and ctime only, so the field never marks a path as changed.
+ * value the source sent when files-pull wrote or confirmed the link.
+ * next_entry() decodes it into `link_value`. An entry for a link pulled before
+ * files-pull saved link values, and not written again since, lacks it; its
+ * link value is unknown. Change detection compares type, size, and ctime
+ * only, so the field never marks a path as changed.
  *
  * Other raw-record fields, such as `target`, are deliberately omitted.
- * Callers which need a symlink target read the raw symlink records instead. This reader also does not read `local_index.jsonl`:
- * that relative-path format has an optional `empty` field and remains owned by
+ * Callers which need a symlink target read the raw symlink records instead.
+ * This reader also does not read `local_index.jsonl`: that relative-path format has an optional `empty` field and remains owned by
  * PushPlan and the local-index merge helpers.
  *
  * The source format comes from saved preflight, not from an entry's prefix

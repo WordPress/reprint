@@ -5527,6 +5527,28 @@ class ImportClient
                 if (LocalLink::has_value($local_absolute_path, $symlink_target)) {
                     if ($remote_index_records_pulled_link) {
                         $this->remember_link_a_pull_wrote($local_absolute_path, $symlink_target);
+                        // Intermediate links never enter the fetch list, so
+                        // this is the only place their entry is refreshed. A
+                        // new source value can still give the same local
+                        // value, and an entry from before link values were
+                        // saved has none. A link no pull recorded stays
+                        // unrecorded.
+                        $next_remote_path_ctime = (int) ( $next_remote_index_entry["ctime"] ?? 0 );
+                        $next_remote_path_size = (int) ( $next_remote_index_entry["size"] ?? 0 );
+                        if (
+                            ( $remote_index_entry["link_value"] ?? null ) !== $source_link_value
+                            || $remote_index_entry["ctime"] !== $next_remote_path_ctime
+                            || $remote_index_entry["size"] !== $next_remote_path_size
+                        ) {
+                            $this->pull_index_journal->record_remote_upsert(
+                                $remote_absolute_path,
+                                $next_remote_path_ctime,
+                                $next_remote_path_size,
+                                "link",
+                                $local_absolute_path,
+                                $source_link_value
+                            );
+                        }
                     }
                     continue;
                 }
