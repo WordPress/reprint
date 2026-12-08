@@ -134,6 +134,8 @@ require_once __DIR__ . '/lib/pull/class-pull.php';
 require_once __DIR__ . '/lib/pull/class-remote-index-reader.php';
 require_once __DIR__ . '/lib/pull/class-remote-to-local-path-mapper.php';
 require_once __DIR__ . '/lib/pull/class-mapped-remote-index-builder.php';
+require_once __DIR__ . '/lib/pull/class-path-notes.php';
+require_once __DIR__ . '/lib/pull/class-path-notes-reader.php';
 require_once __DIR__ . '/lib/pull/class-pull-index-journal.php';
 
 /**
@@ -527,6 +529,17 @@ class ImportClient
      */
     private $excluded_plugins = [];
 
+    /**
+     * Excluded plugin source paths whose path note this process already wrote.
+     *
+     * The remote index lists a non-empty directory only through its
+     * descendants, so one host plugin can match many index entries. Keeping
+     * this set to the excluded plugins writes one WAL record per plugin.
+     *
+     * @var array<string,true>
+     */
+    private $excluded_plugin_source_paths_with_path_notes = [];
+
     /** @var string[]|null Memoized get_selected_paths_pulled_before() result. */
     private $selected_paths_pulled_before = null;
 
@@ -784,7 +797,8 @@ class ImportClient
             $this->pull_index_wal_path,
             $this->remote_index_file,
             $this->local_index_file,
-            $this->filesystem_root
+            $this->filesystem_root,
+            wp_join_unix_paths($this->pull_state_directory, "path-notes.jsonl")
         );
 
         $this->state = new PullState();
@@ -4510,6 +4524,11 @@ class ImportClient
             $this->get_state()->active_resumable_command->current_stage = "diff";
             $this->get_state()->diff = new FileDiffProgressState();
             $this->pull_index_journal->close();
+            // The completed index stage may have written path notes. Start
+            // the diff after them so its truncation keeps them in this batch.
+            clearstatcache(true, $this->pull_index_wal_path);
+            $this->get_state()->diff->pull_index_wal_byte_offset =
+                is_file($this->pull_index_wal_path) ? (int) filesize($this->pull_index_wal_path) : 0;
             if (file_exists($this->fetch_list_file)) {
                 @unlink($this->fetch_list_file);
                 $this->audit_log(
@@ -10017,6 +10036,26 @@ class ImportClient
                                 && !in_array($document_root_relative_path, $apply_state->remote_paths_removed_from_local_site, true)
                             ) {
                                 $apply_state->remote_paths_removed_from_local_site[] = $document_root_relative_path;
+                            }
+                            // The path notes record the same omission for
+                            // the local path. files-index builds only the
+                            // next remote index and has no pull index WAL.
+                            // A stop before the next state save replays this
+                            // part, and the repeated note replaces this one.
+                            // The index omits a non-empty directory, so a
+                            // descendant stands for its directory.
+                            if (
+                                !isset($this->excluded_plugin_source_paths_with_path_notes[$excluded_source_path])
+                                && $this->get_state()->active_resumable_command->command_name === "files-pull"
+                            ) {
+                                $this->pull_index_journal->record_path_note(
+                                    $this->path_mapper()->remote_path_to_local_path($excluded_source_path),
+                                    $excluded_source_path,
+                                    $path === $excluded_source_path ? (string) ( $item["type"] ?? "file" ) : "dir",
+                                    null,
+                                    PathNotes::STORED_AS_SKIPPED_HOST_PLUGIN
+                                );
+                                $this->excluded_plugin_source_paths_with_path_notes[$excluded_source_path] = true;
                             }
                             continue 2;
                         }

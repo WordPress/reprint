@@ -3401,6 +3401,10 @@ final class PushEndpointsTest extends TestCase {
 
         $this->assertSame(0, $pulled['exit'], $pulled['output']);
         $this->assertFileDoesNotExist($local_document_root . '/' . $host_plugin_document_root_relative_path);
+        $this->assertSame(
+            [$this->skippedHostPluginNote($remote_document_root, 'wp-content/plugins/pressable-onepress-login')],
+            $this->readPathNotes($state_directory)
+        );
 
         // Removing the only local plugin leaves plugins empty.
         unlink($local_document_root . '/wp-content/plugins/contact-form-7/wp-contact-form-7.php');
@@ -3518,6 +3522,20 @@ final class PushEndpointsTest extends TestCase {
         pcntl_waitpid($child, $child_status);
         $this->assertTrue(pcntl_wifsignaled($child_status), 'files-pull must die during the remote index.');
         $this->assertSame(SIGKILL, pcntl_wtermsig($child_status));
+        // Each host plugin's first part wrote its note to the pull index WAL
+        // before the first state save, and no WAL batch was applied yet.
+        $pull_index_wal_records = array_map(
+            static fn(string $line): array => json_decode($line, true, 512, JSON_THROW_ON_ERROR),
+            file(dirname($pull_state_file) . '/index.wal', FILE_IGNORE_NEW_LINES) ?: []
+        );
+        $this->assertSame(
+            [
+                ['op' => 'note'] + PathNotes::encode($this->skippedHostPluginNote($remote_document_root, $host_plugin_directory)),
+                ['op' => 'note'] + PathNotes::encode($this->skippedHostPluginNote($remote_document_root, 'wp-content/plugins/pressable-onepress-login')),
+            ],
+            $pull_index_wal_records
+        );
+        $this->assertSame([], $this->readPathNotes($state_directory));
         $saved_state = json_decode( (string) file_get_contents($pull_state_file), true, 512, JSON_THROW_ON_ERROR);
         $this->assertSame('index', $saved_state['active_resumable_command']['current_stage']);
         if ($stop === 'after_save') {
@@ -3535,6 +3553,15 @@ final class PushEndpointsTest extends TestCase {
 
         $this->assertSame(0, $resumed['exit'], $resumed['output']);
         $this->assertFileDoesNotExist($local_document_root . '/' . $host_plugin_document_root_relative_path);
+        // Replaying the WAL and, before the save, the part leaves one note
+        // per host plugin in local relative path order.
+        $this->assertSame(
+            [
+                $this->skippedHostPluginNote($remote_document_root, $host_plugin_directory),
+                $this->skippedHostPluginNote($remote_document_root, 'wp-content/plugins/pressable-onepress-login'),
+            ],
+            $this->readPathNotes($state_directory)
+        );
         // Removing the only local entry leaves mu-plugins empty.
         unlink($local_document_root . '/wp-content/mu-plugins/custom.php');
         $pushed = $this->runFilesPushCli($filesystem_root, $state_directory, [], $remote_document_root);
@@ -3551,6 +3578,43 @@ final class PushEndpointsTest extends TestCase {
             'stop after saving the host plugin part' => ['after_save'],
             'stop before saving the host plugin part' => ['before_save'],
         ];
+    }
+
+    /**
+     * Returns the note an excluding files-pull writes for one host plugin
+     * directory below the source document root.
+     *
+     * The filesystem root holds the source tree at its absolute path, so the
+     * local relative path is the remote absolute path without its leading slash.
+     *
+     * @return array<string,string|null>
+     */
+    private function skippedHostPluginNote(string $remote_document_root, string $document_root_relative_path): array
+    {
+        $remote_absolute_path = $remote_document_root . '/' . $document_root_relative_path;
+        return [
+            'local_relative_path' => ltrim($remote_absolute_path, '/'),
+            'remote_absolute_path' => $remote_absolute_path,
+            'remote_type' => 'dir',
+            'remote_link_value' => null,
+            'stored_as' => PathNotes::STORED_AS_SKIPPED_HOST_PLUGIN,
+        ];
+    }
+
+    /** @return list<array<string,string|null>> Notes from pull/path-notes.jsonl in file order. */
+    private function readPathNotes(string $state_directory): array
+    {
+        $path_notes_reader = new PathNotesReader(dirname($this->filesPushStateDirectory($state_directory)) . '/pull/path-notes.jsonl');
+        $path_notes = [];
+        try {
+            $path_notes_reader->open();
+            for ($path_note = $path_notes_reader->next_note(); $path_note !== null; $path_note = $path_notes_reader->next_note()) {
+                $path_notes[] = $path_note;
+            }
+        } finally {
+            $path_notes_reader->close();
+        }
+        return $path_notes;
     }
 
     /**

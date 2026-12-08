@@ -193,6 +193,28 @@ A files-pull with `--exclude-host-plugins` never downloads host plugins, so the 
 
 Runtime cleanup rejects an unfinished files-push or files-pull. A push therefore keeps the same exclusions when resumed, and a pull must finish or be aborted before setup changes its local files.
 
+## Path notes
+
+`<remote-state-directory>/pull/path-notes.jsonl` lists each local relative path that files-pull stored differently from the source or did not download. A local relative path without a note is stored as the source has it, through the resolved path mapping. Push and `files-diff` do not read the file yet; they still use `apply.remote_paths_removed_from_local_site` as described above.
+
+Each line is one JSON object:
+
+| Field | Meaning |
+| --- | --- |
+| `local_relative_path_b64` | Base64 local relative path the note is about. |
+| `remote_absolute_path_b64` | Base64 remote absolute path it stands for. |
+| `remote_type` | `file`, `dir`, or `link` on the source. |
+| `remote_link_value_b64` | Base64 source link value. Present only for a link whose value the pull knows. |
+| `stored_as` | How files-pull stored the path. |
+
+The lines are sorted by local relative path bytes, the order of the local index, with at most one line per path. `PathNotesReader` returns one decoded note per call and keeps only the preceding path, so push planning can read the notes beside the local index in a single pass. It rejects a line which is not a note and a path which does not sort after the preceding one.
+
+The only `stored_as` value so far is `skipped-host-plugin`. A files-pull with `--exclude-host-plugins` writes one such note for each excluded item it finds in the remote index, at the local relative path the pull mapping gives the item's remote absolute path. The remote index lists a non-empty directory only through its descendants, so the first descendant produces the note with `remote_type` `dir`. These notes have no `remote_link_value_b64` because the remote index carries a link's resolved target, not its value. Files-pull still adds the same items to `apply.remote_paths_removed_from_local_site`.
+
+Files-pull writes each note as a `note` record in the pull index WAL. Applying a WAL batch replaces the remote index, then the local index, then merges the batch's notes into `path-notes.jsonl` through a replacement file and `rename()`, and only then clears the WAL. A note replaces the existing note at the same local relative path; other notes stay. The index stage writes its notes before the diff starts, so the diff starts its WAL byte offset after them and they reach the same batch as the diff's index updates. A files-pull resumed during the index stage applies them at startup, as it applies every pending record. A process that stops before a state save replays the remote index part and writes the note again, and a process that stops after the merge but before the WAL is cleared merges the same notes again; both give the same file. Aborting files-pull applies the WAL like the remote index. `files-index` writes no notes because it has no pull index WAL.
+
+Notes are never removed. Like `apply.remote_paths_removed_from_local_site`, a `skipped-host-plugin` note survives command resets, aborts, and a later files-pull with `--include-host-plugins` which downloads the item. The note then no longer describes the local copy, but it still records that a pull once left the source's host plugin out, so a later push must not treat a missing local copy as a deletion of the source's host plugin. Later note kinds that describe a local stand-in, such as a junction, will need a way to drop a note when a pull stores the path as the source has it.
+
 ## Local files-diff command
 
 `php reprint.phar files-diff <remote-reprint-api-url> --state-dir=DIR --fs-root=DIR [--progress=auto|tty|jsonl|compact]` reports a local minimized push operation plan before target exclusions: the local paths a files-push would send or delete, compared against the same filtered patch base used by files-push. The retained local index is not changed. Files-pull advances that local index after completed local mutations, and files-push replaces it after the target confirms commit. The remote state directory is `<state-dir>/remotes/<md5-of-trimmed-remote-reprint-api-url>`, so another URL query cannot reuse the index. A different filesystem root uses a different state directory. The command accepts only `--state-dir`, `--fs-root`, and the optional `--progress`; it needs no secret, performs no preflight, and makes no network request. It reads any local runtime cleanup record from pull state and excludes those paths, with the remote document root prepended for its filesystem-root-wide plan. It runs one complete PushPlan against the local index in `<remote-state-directory>/push/files-diff-plan/` while the command holds the state-directory-wide Reprint process lock.
