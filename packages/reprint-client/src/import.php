@@ -4634,6 +4634,7 @@ class ImportClient
         }
         $this->create_deferred_symlinks();
         $this->pull_index_journal->apply_pending_records($this->get_state()->remote_path_format());
+        $this->repoint_pulled_junctions();
 
         $this->ensure_local_index_exists();
         if ($this->pull_wp_core_abspath !== null) {
@@ -5601,6 +5602,105 @@ class ImportClient
                 "Recreated {$created} intermediate symlink(s)",
                 false,
             );
+        }
+    }
+
+    /**
+     * Points each junction a pull created at the directory its source link reaches now.
+     *
+     * A Windows account that may not create symlinks gets a junction to the
+     * directory at the end of a link's chain, such as WP Cloud's
+     * `plugins/jetpack -> srv/wordpress/plugins/jetpack/latest -> 16.5-beta`.
+     * When the source moves a link in that chain, such as `latest` to a new
+     * version, the pull updates `latest`, but the junctions that reached the
+     * old version through it are not sent again. The next remote index
+     * names each source link's target: the source's realpath() for a link to
+     * a directory, or the stored value for an intermediate link. Its local
+     * location, with every local link along it followed, is where the
+     * junction belongs.
+     *
+     * Only junctions at paths where the remote index records a pulled link
+     * are changed, so a junction the user created stays as it is. A target
+     * that is missing locally or resolves outside the filesystem root leaves
+     * the junction unchanged. Both indexes are sorted by path, so one
+     * forward pass over each covers every link.
+     */
+    private function repoint_pulled_junctions(): void
+    {
+        if (Utils::native_path_format() !== 'windows' || !file_exists($this->next_remote_index_file)) {
+            return;
+        }
+        $next_remote_index_file_handle = fopen($this->next_remote_index_file, "r");
+        if (!$next_remote_index_file_handle) {
+            return;
+        }
+        $remote_path_format = $this->get_state()->remote_path_format();
+        $remote_index_reader = new RemoteIndexReader($this->remote_index_file, $remote_path_format);
+        $root = Utils::normalize_path_separators($this->filesystem_root, Utils::native_path_format());
+        try {
+            $remote_index_reader->open();
+            $remote_index_entry = $remote_index_reader->next_entry();
+            while (true) {
+                $next_remote_index_json_line = fgets($next_remote_index_file_handle);
+                if ($next_remote_index_json_line === false) {
+                    break;
+                }
+                $next_remote_index_entry = json_decode($next_remote_index_json_line, true);
+                if (!is_array($next_remote_index_entry) || ( $next_remote_index_entry["type"] ?? "" ) !== "link") {
+                    continue;
+                }
+                $remote_absolute_path = base64_decode( (string) ( $next_remote_index_entry["path"] ?? "" ), true);
+                $source_link_target = base64_decode( (string) ( $next_remote_index_entry["target"] ?? "" ), true);
+                if (!is_string($remote_absolute_path) || $remote_absolute_path === "" || !is_string($source_link_target) || $source_link_target === "") {
+                    continue;
+                }
+                while ($remote_index_entry !== null && strcmp($remote_index_entry["path"], $remote_absolute_path) < 0) {
+                    $remote_index_entry = $remote_index_reader->next_entry();
+                }
+                if (
+                    $remote_index_entry === null
+                    || $remote_index_entry["path"] !== $remote_absolute_path
+                    || $remote_index_entry["type"] !== "link"
+                ) {
+                    continue;
+                }
+                try {
+                    $local_absolute_path = $this->path_mapper()->remote_path_to_local_path($remote_absolute_path);
+                    if (!LocalLink::is_junction($local_absolute_path)) {
+                        continue;
+                    }
+                    $this->assert_local_path_within_root(dirname($local_absolute_path));
+                    $local_target = $this->path_mapper()->remote_path_to_local_path(
+                        Utils::resolve_symlink_target_path($remote_absolute_path, $source_link_target, $remote_path_format)
+                    );
+                } catch (RuntimeException $e) {
+                    $this->audit_log("JUNCTION KEPT | {$remote_absolute_path} | " . $e->getMessage(), false);
+                    continue;
+                }
+                $final_directory = LocalLink::final_directory($local_target);
+                if ($final_directory === null || !Utils::path_is_same_as_or_descendant_of($final_directory, $root)) {
+                    continue;
+                }
+                $current_target = @readlink($local_absolute_path);
+                if ($current_target !== false && LocalLink::final_directory($current_target) === $final_directory) {
+                    continue;
+                }
+                if (
+                    $this->fs_root_nonempty_behavior === 'preserve-local'
+                    && $this->path_traverses_symlink_no_pull_wrote(dirname($local_absolute_path))
+                ) {
+                    $this->audit_log("PRESERVE-LOCAL skip junction (symlink in path): {$remote_absolute_path}", true);
+                    continue;
+                }
+                if (!Utils::remove_symlink($local_absolute_path) || !LocalLink::create_junction($final_directory, $local_absolute_path)) {
+                    $this->audit_log("Failed to repoint junction: {$local_absolute_path} -> {$final_directory}", true);
+                    continue;
+                }
+                $this->audit_log("JUNCTION REPOINT | {$remote_absolute_path} | {$current_target} -> {$final_directory}", false);
+            }
+        } finally {
+            fclose($next_remote_index_file_handle);
+            $remote_index_reader->close();
         }
     }
 
@@ -7445,9 +7545,15 @@ class ImportClient
                 "Failed to create symlink: {$target} -> {$link_value}",
             );
         }
-        $this->audit_log(
-            "FLAT-DOCUMENT-ROOT | Created symlink: {$target} -> {$link_value}",
-        );
+        if (is_file($target) && !is_link($target)) {
+            $this->audit_log(
+                "FLAT-DOCUMENT-ROOT | Copied {$abs_source} to {$target}: this Windows account cannot create symlinks",
+            );
+        } else {
+            $this->audit_log(
+                "FLAT-DOCUMENT-ROOT | Created symlink: {$target} -> {$link_value}",
+            );
+        }
         $created++;
     }
 
@@ -13825,7 +13931,17 @@ class ImportClient
         // an empty file where a later intermediate symlink needs to go. Keep
         // the source ctime only in the journal; it cannot be set with touch().
 
-        $this->audit_log("Symlink: {$remote_absolute_path} -> {$local_link_value}", false);
+        if (LocalLink::is_junction($local_absolute_path)) {
+            $junction_target = @readlink($local_absolute_path);
+            $this->audit_log("Symlink: {$remote_absolute_path} -> {$local_link_value} | created as a junction to {$junction_target}", false);
+        } elseif (!LocalLink::is_link($local_absolute_path)) {
+            $this->audit_log(
+                "Symlink copied: {$remote_absolute_path} -> {$local_link_value} | this Windows account cannot create symlinks, so the file is a copy of its target as of this pull",
+                false,
+            );
+        } else {
+            $this->audit_log("Symlink: {$remote_absolute_path} -> {$local_link_value}", false);
+        }
 
         if ($ctime > 0) {
             $this->pull_index_journal->record_remote_upsert(
@@ -13981,50 +14097,9 @@ class ImportClient
     /** Resolves links before parent segments, including links beyond a missing component. */
     private function resolve_local_path_with_missing_tail(string $absolute_path): string
     {
-        $path_format = Utils::native_path_format();
-        $links_followed = 0;
-        while (true) {
-            $absolute_path = Utils::normalize_path_separators($absolute_path, $path_format);
-            $share_root = $path_format === 'windows' ? Utils::windows_share_root($absolute_path) : null;
-            $path_root = '/';
-            if ($share_root !== null) {
-                $path_root = Utils::normalize_path_separators($share_root, $path_format);
-            } elseif ($path_format === 'windows' && preg_match('~^[A-Z]:/~', $absolute_path)) {
-                $path_root = substr($absolute_path, 0, 3);
-            }
-            // The constructor resolved the filesystem root with realpath(), so
-            // no component up to and including the root is a link. Walk only
-            // the components below it.
-            $walk_start = $path_root;
-            if (Utils::path_is_same_as_or_descendant_of($absolute_path, $this->filesystem_root)) {
-                $walk_start = $this->filesystem_root;
-            }
-            $components = explode('/', ltrim(substr($absolute_path, strlen($walk_start)), '/'));
-            $resolved = $walk_start;
-            foreach ($components as $index => $component) {
-                // Apply .. only after expanding the preceding link. Walk even
-                // a missing component: a later .. can return to existing paths.
-                $resolved = Utils::normalize_path(wp_join_unix_paths($resolved, $component), $path_format);
-                if (!LocalLink::is_link($resolved)) {
-                    continue;
-                }
-                $link_target = readlink($resolved);
-                if ($link_target === false) {
-                    throw new RuntimeException("Cannot read symlink while resolving local path: {$resolved}");
-                }
-                if (++$links_followed > 40) {
-                    throw new RuntimeException("Cannot resolve local path {$absolute_path}: more than 40 links were followed.");
-                }
-                $absolute_path = wp_join_unix_paths(
-                    Utils::is_absolute_path($link_target, $path_format)
-                        ? $link_target
-                        : wp_join_unix_paths(dirname($resolved), $link_target),
-                    implode('/', array_slice($components, $index + 1))
-                );
-                continue 2;
-            }
-            return $resolved;
-        }
+        // The constructor resolved the filesystem root with realpath(), so
+        // no component up to and including the root is a link.
+        return LocalLink::resolve_links($absolute_path, $this->filesystem_root);
     }
 
     // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped

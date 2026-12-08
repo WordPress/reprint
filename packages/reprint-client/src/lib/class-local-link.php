@@ -104,37 +104,155 @@ final class LocalLink
      * PHP sees it as an ordinary file, so a later copy() or download over it
      * would also rewrite the target.
      *
+     * The junction points at the directory at the end of every link along
+     * the value, not at the next link. PHP's realpath() on Windows follows
+     * only part of a chain of junctions, so WordPress would see one plugin
+     * under several paths and build broken plugin URLs from them.
+     *
      * @param string $link_value Value the symlink would have had.
      * @param string $link_path  Path of the new entry.
      */
     private static function create_symlink_substitute(string $link_value, string $link_path): bool
     {
-        $target_path = str_replace('/', '\\', self::lexical_target($link_value, $link_path));
-        if (self::names_directory($target_path)) {
-            // PHP has no junction call; mklink is built into cmd and takes no privilege for /J.
-            $process = @proc_open(
-                'cmd /d /c mklink /J "' . str_replace('/', '\\', $link_path) . '" "' . $target_path . '"',
-                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-                $pipes,
-                null,
-                null,
-                ['bypass_shell' => true]
-            );
-            if (!is_resource($process)) {
-                return false;
-            }
-            stream_get_contents($pipes[1]);
-            stream_get_contents($pipes[2]);
-            fclose($pipes[1]);
-            fclose($pipes[2]);
-            clearstatcache(true, $link_path);
-            return proc_close($process) === 0 && self::is_link($link_path);
+        $target_path = self::lexical_target($link_value, $link_path);
+        $final_directory = self::final_directory($target_path);
+        if ($final_directory !== null) {
+            return self::create_junction($final_directory, $link_path);
         }
         if (is_file($target_path)) {
             return @copy($target_path, $link_path);
         }
         return false;
     }
+
+    /**
+     * Creates a Windows junction at $junction_path to $target_directory.
+     *
+     * @param string $target_directory Absolute path of an existing directory.
+     * @param string $junction_path    Path of the new junction.
+     */
+    public static function create_junction(string $target_directory, string $junction_path): bool
+    {
+        // PHP has no junction call; mklink is built into cmd and takes no privilege for /J.
+        $process = @proc_open(
+            'cmd /d /c mklink /J "' . str_replace('/', '\\', $junction_path) . '" "' . str_replace('/', '\\', $target_directory) . '"',
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            null,
+            null,
+            ['bypass_shell' => true]
+        );
+        if (!is_resource($process)) {
+            return false;
+        }
+        stream_get_contents($pipes[1]);
+        stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        clearstatcache(true, $junction_path);
+        return proc_close($process) === 0 && self::is_link($junction_path);
+    }
+
+    /**
+     * Whether $path is a Windows junction rather than a symlink.
+     *
+     * Reprint creates junctions only where this account may not create a
+     * symlink, and points each at the directory at the end of its link's
+     * chain, so a junction's value is compared by where it leads.
+     *
+     * @param string $path Path to inspect without following it.
+     */
+    public static function is_junction(string $path): bool
+    {
+        return Utils::native_path_format() === 'windows' && !is_link($path) && Utils::source_is_link($path);
+    }
+
+    /**
+     * Returns the directory $absolute_path reaches once every link along it is followed.
+     *
+     * Each component is checked for a symlink or junction and replaced by its
+     * target, as the operating system does, so the result names no link.
+     * This works on every platform and does not rely on realpath(), which on
+     * Windows stops partway through a chain of junctions.
+     *
+     * @param string $absolute_path Absolute path that may pass through links.
+     * @return string|null The directory with its canonical spelling, or null
+     *                     when a component along the way is missing, a link
+     *                     cannot be read, the links loop, or the path ends at
+     *                     something other than a directory.
+     */
+    public static function final_directory(string $absolute_path): ?string
+    {
+        try {
+            $resolved_path = self::resolve_links($absolute_path);
+        } catch (RuntimeException $resolve_failure) {
+            return null;
+        }
+        // No link remains in the path, so realpath() only settles its spelling.
+        $canonical_path = is_dir($resolved_path) ? realpath($resolved_path) : false;
+        return $canonical_path === false ? null : Utils::normalize_path($canonical_path, Utils::native_path_format());
+    }
+
+    // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Local path errors are CLI text, not HTML.
+    /**
+     * Follows every link along $absolute_path, applying each ".." after the link before it.
+     *
+     * Components after a missing one are kept as spelled, because a later
+     * ".." can return to existing paths.
+     *
+     * @param string      $absolute_path       Absolute path that may pass through links.
+     * @param string|null $link_free_directory A directory whose own path holds no link, such
+     *                                         as a realpath() result. The walk starts there for
+     *                                         paths below it, instead of at the path's root.
+     * @return string The path with every existing link along it replaced by its target.
+     * @throws RuntimeException When a link cannot be read or more than 40 links are followed.
+     */
+    public static function resolve_links(string $absolute_path, ?string $link_free_directory = null): string
+    {
+        $path_format = Utils::native_path_format();
+        $links_followed = 0;
+        while (true) {
+            $absolute_path = Utils::normalize_path_separators($absolute_path, $path_format);
+            $share_root = $path_format === 'windows' ? Utils::windows_share_root($absolute_path) : null;
+            $path_root = '/';
+            if ($share_root !== null) {
+                $path_root = Utils::normalize_path_separators($share_root, $path_format);
+            } elseif ($path_format === 'windows' && preg_match('~^[A-Z]:/~', $absolute_path)) {
+                $path_root = substr($absolute_path, 0, 3);
+            }
+            $walk_start = $path_root;
+            if ($link_free_directory !== null && Utils::path_is_same_as_or_descendant_of($absolute_path, $link_free_directory)) {
+                $walk_start = $link_free_directory;
+            }
+            $components = explode('/', ltrim(substr($absolute_path, strlen($walk_start)), '/'));
+            $resolved = $walk_start;
+            foreach ($components as $index => $component) {
+                // Apply .. only after expanding the preceding link. Walk even
+                // a missing component: a later .. can return to existing paths.
+                $resolved = Utils::normalize_path(wp_join_unix_paths($resolved, $component), $path_format);
+                if (!self::is_link($resolved)) {
+                    continue;
+                }
+                $link_target = readlink($resolved);
+                if ($link_target === false) {
+                    throw new RuntimeException("Cannot read symlink while resolving local path: {$resolved}");
+                }
+                // 40 matches the Linux limit on links followed in one lookup.
+                if (++$links_followed > 40) {
+                    throw new RuntimeException("Cannot resolve local path {$absolute_path}: more than 40 links were followed.");
+                }
+                $absolute_path = wp_join_unix_paths(
+                    Utils::is_absolute_path($link_target, $path_format)
+                        ? $link_target
+                        : wp_join_unix_paths(dirname($resolved), $link_target),
+                    implode('/', array_slice($components, $index + 1))
+                );
+                continue 2;
+            }
+            return $resolved;
+        }
+    }
+    // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
 
     /**
      * Whether $path is a symlink, or on Windows a junction.
@@ -181,7 +299,8 @@ final class LocalLink
      * Windows PHP reads a relative link back as its resolved target, so there
      * a value matches when the link and the value name the same directory
      * entry. A Windows file that stands in for a file symlink matches when it
-     * has the target's contents.
+     * has the target's contents, and a junction matches when it leads to the
+     * directory at the end of the value's chain of links.
      *
      * @param string $link_path  Path that may be a symlink.
      * @param string $link_value Value the link should have.
@@ -198,6 +317,13 @@ final class LocalLink
                 && sha1_file($link_path) === sha1_file($target_path);
         }
         $current_link_value = @readlink($link_path);
+        if (self::is_junction($link_path)) {
+            // A junction points at the end of the value's chain of links.
+            $final_directory = self::final_directory(self::lexical_target($link_value, $link_path));
+            return $current_link_value !== false
+                && $final_directory !== null
+                && $final_directory === self::final_directory($current_link_value);
+        }
         if ($current_link_value === $link_value) {
             return true;
         }
@@ -245,21 +371,6 @@ final class LocalLink
             );
         }
         return self::link_value(dirname($destination_link_path), $resolved_target);
-    }
-
-    /** Whether $path is a directory, including one reached through a junction. */
-    private static function names_directory(string $path): bool
-    {
-        if (is_dir($path)) {
-            return true;
-        }
-        // is_dir() is false for a junction even though its directory can be read.
-        $directory_handle = @opendir($path);
-        if ($directory_handle === false) {
-            return false;
-        }
-        closedir($directory_handle);
-        return true;
     }
 
     /** Returns the path $link_value names from the directory holding $link_path. */

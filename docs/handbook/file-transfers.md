@@ -126,11 +126,15 @@ PHP on Windows creates symlinks only for an account with the symlink privilege, 
 
 | Source link points to | Created on the destination |
 | --- | --- |
-| A directory | A junction. It behaves like a symlink to the directory, so edits through it change the downloaded tree. |
+| A directory | A junction to the directory at the end of the link. It behaves like a symlink to the directory, so edits through it change the downloaded tree. |
 | A file | A copy of the file. Edits to the copy stay in that copy. |
 | Nothing, or a path outside the pull | Nothing. The link is reported and skipped. This applies to every Windows account. |
 
 A link whose target has not been downloaded yet is created after the file transfer, once its target is in place.
+
+When a link points through other links, the junction skips them and points at the real directory they lead to. On WP Cloud, `wp-content/plugins/jetpack` links to `srv/wordpress/plugins/jetpack/latest`, `srv/wordpress` links to `wordpress`, and `latest` links to a version directory such as `16.5-beta`, so the junction for `wp-content\plugins\jetpack` points at `wordpress\plugins\jetpack\16.5-beta`. PHP on Windows follows only part of a chain of junctions when it resolves a path, so WordPress would otherwise see one plugin under several paths and build broken plugin URLs, such as `/wp-content/plugins/C:/Users/...`. When a later pull finds that a link in such a chain changed on the source, for example `latest` moved to a new version, it points each junction an earlier pull created at the new directory. A junction you created yourself is left as it is.
+
+The audit log records each link to a file that became a copy, with the link's path and its target.
 
 Running `flat-docroot` again keeps a copy that still matches its source. A copy that differs, because you edited it or because a later pull changed its source, stops the run. Pass `--force` to replace it with a fresh copy.
 
