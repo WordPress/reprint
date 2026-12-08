@@ -126,6 +126,49 @@ final class PathNotesTest extends TestCase
         );
     }
 
+    /**
+     * A newer client may write a note kind this client does not know. The
+     * merge keeps such a line byte for byte, so this client's pull and abort
+     * still work; only next_note(), which acts on the kind, rejects it.
+     */
+    public function testMergeCopiesNoteKindsThisClientDoesNotKnowUnchanged(): void
+    {
+        $unknownNoteLine = '{"local_relative_path_b64":"' . base64_encode('b/host')
+            . '","remote_absolute_path_b64":"' . base64_encode('/srv/htdocs/b/host')
+            . '","remote_type":"socket","stored_as":"flattened-later","copied_from_b64":"' . base64_encode('/elsewhere') . '"}';
+        file_put_contents($this->pathNotesFile, $unknownNoteLine . "\n");
+        $updatesFile = $this->root . '/updates.jsonl';
+        $this->writeNotes($updatesFile, [$this->note('a/host', 'dir'), $this->note('c/host', 'dir')]);
+
+        \PathNotes::merge_sorted_updates($this->pathNotesFile, $updatesFile);
+
+        $mergedLines = file($this->pathNotesFile, FILE_IGNORE_NEW_LINES);
+        $this->assertIsArray($mergedLines);
+        $this->assertSame($unknownNoteLine, $mergedLines[1]);
+        $this->assertCount(3, $mergedLines);
+        $pathNotesReader = new \PathNotesReader($this->pathNotesFile);
+        try {
+            $pathNotesReader->open();
+            $this->assertSame($this->note('a/host', 'dir'), $pathNotesReader->next_note());
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage('remote type "socket"');
+            $pathNotesReader->next_note();
+        } finally {
+            $pathNotesReader->close();
+        }
+    }
+
+    public function testMergeRejectsANoteLineWithoutALocalRelativePath(): void
+    {
+        file_put_contents($this->pathNotesFile, '{"remote_absolute_path_b64":"' . base64_encode('/srv/host') . '","stored_as":"future"}' . "\n");
+        $updatesFile = $this->root . '/updates.jsonl';
+        $this->writeNotes($updatesFile, [$this->note('a/host', 'dir')]);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('local_relative_path_b64 must be non-empty base64');
+        \PathNotes::merge_sorted_updates($this->pathNotesFile, $updatesFile);
+    }
+
     public function testReaderRejectsAnUnsortedFile(): void
     {
         $this->writeNotes($this->pathNotesFile, [

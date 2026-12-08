@@ -75,9 +75,10 @@ local relative path to a document-root-relative path.
   active deletion roots file.
 - The **pull index WAL** records completed pull mutations awaiting application
   to the remote and local indexes, and path notes awaiting the path notes file.
-- The **path notes file** lists each local relative path that files-pull stored
-  differently from the source or did not download, sorted like the local index.
-  A **path note** is one line of it. Use `$path_notes_file` and `$path_note`.
+- The **path notes file** lists local relative paths that files-pull stored
+  differently from the source, did not download, or, for
+  `skipped-host-plugin`, once left out, sorted like the local index. A **path
+  note** is one line of it. Use `$path_notes_file` and `$path_note`.
 - A **pull plan** lists remote absolute paths still scheduled for download or
   deletion. A **push plan** maps local relative paths to document-root-relative
   paths.

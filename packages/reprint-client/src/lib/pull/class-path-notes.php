@@ -1,7 +1,5 @@
 <?php
 
-use WordPress\Reprint\Server\Utils;
-
 // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Path note failures are CLI filesystem paths and values, never HTML output.
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedClassFound -- Importer classes use unprefixed domain names.
 // phpcs:disable Generic.Classes.OpeningBraceSameLine.BraceOnNewLine -- Importer classes place braces on the following line.
@@ -137,24 +135,13 @@ final class PathNotes
      */
     public static function decode(array $path_note_fields): array
     {
-        $decode_base64_field = static function (string $field_name, bool $required) use ($path_note_fields): ?string {
-            if (!array_key_exists($field_name, $path_note_fields) && !$required) {
-                return null;
-            }
-            $encoded_value = $path_note_fields[$field_name] ?? null;
-            $decoded_value = is_string($encoded_value) ? base64_decode($encoded_value, true) : false;
-            if ($decoded_value === false || $decoded_value === '') {
-                throw new RuntimeException(
-                    "Invalid path note: {$field_name} must be non-empty base64, received " . json_encode($encoded_value) . '.'
-                );
-            }
-            return $decoded_value;
-        };
         $path_note = [
-            'local_relative_path' => $decode_base64_field('local_relative_path_b64', true),
-            'remote_absolute_path' => $decode_base64_field('remote_absolute_path_b64', true),
+            'local_relative_path' => self::decode_path_field($path_note_fields, 'local_relative_path_b64'),
+            'remote_absolute_path' => self::decode_path_field($path_note_fields, 'remote_absolute_path_b64'),
             'remote_type' => $path_note_fields['remote_type'] ?? null,
-            'remote_link_value' => $decode_base64_field('remote_link_value_b64', false),
+            'remote_link_value' => array_key_exists('remote_link_value_b64', $path_note_fields)
+                ? self::decode_path_field($path_note_fields, 'remote_link_value_b64')
+                : null,
             'stored_as' => $path_note_fields['stored_as'] ?? null,
         ];
         try {
@@ -166,6 +153,26 @@ final class PathNotes
     }
 
     /**
+     * Decodes one base64 field of a note line.
+     *
+     * @param array  $path_note_fields JSON fields of one note line.
+     * @param string $field_name       Field holding a base64 path or link value.
+     * @return string Decoded bytes.
+     * @throws RuntimeException When the field is missing, not base64, or empty.
+     */
+    public static function decode_path_field(array $path_note_fields, string $field_name): string
+    {
+        $encoded_value = $path_note_fields[$field_name] ?? null;
+        $decoded_value = is_string($encoded_value) ? base64_decode($encoded_value, true) : false;
+        if ($decoded_value === false || $decoded_value === '') {
+            throw new RuntimeException(
+                "Invalid path note: {$field_name} must be non-empty base64, received " . json_encode($encoded_value) . '.'
+            );
+        }
+        return $decoded_value;
+    }
+
+    /**
      * Merges sorted note updates into the path notes file.
      *
      *     path notes file ----\
@@ -173,8 +180,10 @@ final class PathNotes
      *     sorted updates  ----/
      *
      * An update replaces the note at the same local relative path; every
-     * other note is kept. Both inputs are read one line at a time, so memory
-     * stays bounded by two notes. The replacement is written beside the file
+     * other note is kept. The merge checks only the paths and their order and
+     * copies each line unchanged, so a note kind written by a newer client
+     * survives an older client's pull or abort. Both inputs are read one line
+     * at a time, so memory stays bounded by two notes. The replacement is written beside the file
      * and renamed over it, so a stop leaves either the old or the new file.
      * Repeating the merge with the same updates gives the same file.
      *
@@ -198,8 +207,8 @@ final class PathNotes
             if (!is_resource($replacement_path_notes_handle)) {
                 throw new RuntimeException("Failed to open the replacement path notes file: {$replacement_path_notes_file}.");
             }
-            $path_note = $path_notes_reader->next_note();
-            $path_note_update = $path_note_updates_reader->next_note();
+            $path_note = $path_notes_reader->next_note_line();
+            $path_note_update = $path_note_updates_reader->next_note_line();
             while ($path_note !== null || $path_note_update !== null) {
                 if ($path_note === null) {
                     $path_comparison = 1;
@@ -209,16 +218,15 @@ final class PathNotes
                     $path_comparison = strcmp($path_note['local_relative_path'], $path_note_update['local_relative_path']);
                 }
                 if ($path_comparison < 0) {
-                    $note_to_write = $path_note;
-                    $path_note = $path_notes_reader->next_note();
+                    $path_note_json_line = $path_note['json_line'] . "\n";
+                    $path_note = $path_notes_reader->next_note_line();
                 } else {
-                    $note_to_write = $path_note_update;
-                    $path_note_update = $path_note_updates_reader->next_note();
+                    $path_note_json_line = $path_note_update['json_line'] . "\n";
+                    $path_note_update = $path_note_updates_reader->next_note_line();
                     if ($path_comparison === 0) {
-                        $path_note = $path_notes_reader->next_note();
+                        $path_note = $path_notes_reader->next_note_line();
                     }
                 }
-                $path_note_json_line = Utils::json_encode_or_throw(self::encode($note_to_write), JSON_UNESCAPED_SLASHES) . "\n";
                 if (fwrite($replacement_path_notes_handle, $path_note_json_line) !== strlen($path_note_json_line)) {
                     throw new RuntimeException("Failed to write the replacement path notes file (disk full?): {$replacement_path_notes_file}.");
                 }

@@ -21,10 +21,11 @@
  *         $path_notes_reader->close();
  *     }
  *
- * A missing file has no notes. Blank lines are skipped. A line that is not a
- * valid note, or a local relative path that does not sort after the preceding
- * one, throws: the file is written only by PathNotes::merge_sorted_updates(),
- * so either means the file is damaged and a reader must not guess.
+ * A missing file has no notes. Blank lines are skipped. A local relative path
+ * that does not sort after the preceding one throws: the file is written only
+ * by PathNotes::merge_sorted_updates(), so it means the file is damaged and a
+ * reader must not guess. next_note() also rejects a note kind this client
+ * does not know; next_note_line() checks only the paths, for the merge.
  */
 final class PathNotesReader
 {
@@ -67,7 +68,10 @@ final class PathNotesReader
     }
 
     /**
-     * Reads and decodes the next note.
+     * Reads and decodes the next note, checking every field.
+     *
+     * Use this when acting on a note's kind. A note kind this client does not
+     * know throws, so a reader never acts on a note it cannot interpret.
      *
      * @return array|null {
      *     Decoded note, or null at the end of the file or for a missing file.
@@ -83,6 +87,30 @@ final class PathNotesReader
      */
     public function next_note(): ?array
     {
+        $path_note_line = $this->next_note_line();
+        return $path_note_line === null ? null : PathNotes::decode($path_note_line['fields']);
+    }
+
+    /**
+     * Reads the next note line, checking only its paths and their order.
+     *
+     * The merge copies notes it does not interpret. A note kind added by a
+     * newer client therefore passes through an older client's pull and abort
+     * unchanged instead of stopping them.
+     *
+     * @return array|null {
+     *     Note line, or null at the end of the file or for a missing file.
+     *
+     *     @type string $local_relative_path Decoded local relative path.
+     *     @type array  $fields              Decoded JSON fields of the line.
+     *     @type string $json_line           The line without its newline.
+     * }
+     * @throws RuntimeException When a line is not a JSON object, a path field
+     *                          is not non-empty base64, or the local relative
+     *                          path does not sort after the preceding one.
+     */
+    public function next_note_line(): ?array
+    {
         if (!is_resource($this->path_notes_handle)) {
             return null;
         }
@@ -91,6 +119,7 @@ final class PathNotesReader
             if ($path_note_json_line === false) {
                 return null;
             }
+            $path_note_json_line = rtrim($path_note_json_line, "\r\n");
             if (trim($path_note_json_line) === '') {
                 continue;
             }
@@ -98,21 +127,26 @@ final class PathNotesReader
             if (!is_array($path_note_fields)) {
                 throw new RuntimeException("Invalid path note line in {$this->path_notes_file}: not a JSON object.");
             }
-            $path_note = PathNotes::decode($path_note_fields);
+            $local_relative_path = PathNotes::decode_path_field($path_note_fields, 'local_relative_path_b64');
+            PathNotes::decode_path_field($path_note_fields, 'remote_absolute_path_b64');
             if (
                 $this->preceding_local_relative_path !== null
-                && strcmp($this->preceding_local_relative_path, $path_note['local_relative_path']) >= 0
+                && strcmp($this->preceding_local_relative_path, $local_relative_path) >= 0
             ) {
                 throw new RuntimeException(
                     "The path notes file {$this->path_notes_file} is not sorted by local relative path: "
-                    . json_encode($path_note['local_relative_path'], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)
+                    . json_encode($local_relative_path, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)
                     . ' follows '
                     . json_encode($this->preceding_local_relative_path, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)
                     . '.'
                 );
             }
-            $this->preceding_local_relative_path = $path_note['local_relative_path'];
-            return $path_note;
+            $this->preceding_local_relative_path = $local_relative_path;
+            return [
+                'local_relative_path' => $local_relative_path,
+                'fields' => $path_note_fields,
+                'json_line' => $path_note_json_line,
+            ];
         }
     }
 

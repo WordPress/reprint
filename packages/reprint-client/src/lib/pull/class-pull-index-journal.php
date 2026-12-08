@@ -664,24 +664,32 @@ class PullIndexJournal
         ($this->log_audit_message)("INDEX MERGE COMPLETE | {$this->remote_index_path} updated");
 
         /*
-         * The WAL follows completion order. The local index merge needs local
-         * path order, so write the local changes to a temporary file and sort
-         * it.
+         * The WAL follows completion order. The local index and path notes
+         * merges need local path order, so one pass writes the local changes
+         * and the notes to two temporary files, which are then sorted.
          *
-         * The WAL stays until the remote index and all local changes are
-         * saved. After a stop, this temporary file can be discarded and
-         * rebuilt. Records without a local path change only the remote index.
-         * A final record without a newline is skipped; files-pull repeats its
-         * path from the last saved cursor.
+         * The WAL stays until the remote index, all local changes, and the
+         * notes are saved. After a stop, these temporary files can be
+         * discarded and rebuilt. Records without a local path change only the
+         * remote index. A final record without a newline is skipped;
+         * files-pull repeats its path from the last saved cursor.
          */
         $local_index_updates_path = $this->pull_index_wal_path . ".local";
+        $path_note_updates_path = $this->pull_index_wal_path . ".notes";
         $pull_index_wal_file_handle = fopen($this->pull_index_wal_path, "r");
         $local_index_updates_handle = fopen($local_index_updates_path, "w");
-        if (!$pull_index_wal_file_handle || !$local_index_updates_handle) {
-            throw new RuntimeException("Failed to prepare the local index updates.");
+        $path_note_updates_handle = fopen($path_note_updates_path, "w");
+        if (!$pull_index_wal_file_handle || !$local_index_updates_handle || !$path_note_updates_handle) {
+            foreach ([$pull_index_wal_file_handle, $local_index_updates_handle, $path_note_updates_handle] as $opened_handle) {
+                if (is_resource($opened_handle)) {
+                    fclose($opened_handle);
+                }
+            }
+            throw new RuntimeException("Failed to prepare the local index and path note updates.");
         }
 
         $local_index_updates_written = 0;
+        $path_note_updates_written = 0;
         while (( $pull_index_wal_json_line = fgets($pull_index_wal_file_handle) ) !== false) {
             if (
                 substr($pull_index_wal_json_line, -1) !== "\n"
@@ -694,10 +702,18 @@ class PullIndexJournal
                 throw new RuntimeException("Invalid pull index WAL line format.");
             }
             $pull_index_wal_operation = $pull_index_wal_record["op"] ?? null;
-            if (
-                $pull_index_wal_operation === "note"
-                || !array_key_exists("local_relative_path_b64", $pull_index_wal_record)
-            ) {
+            if ($pull_index_wal_operation === "note") {
+                // The merge copies note lines unchanged, so a note kind from a
+                // newer client survives this client's pull and abort.
+                unset($pull_index_wal_record["op"]);
+                $path_note_json_line = Utils::json_encode_or_throw($pull_index_wal_record, JSON_UNESCAPED_SLASHES) . "\n";
+                if (fwrite($path_note_updates_handle, $path_note_json_line) !== strlen($path_note_json_line)) {
+                    throw new RuntimeException("Failed to write the path note updates (disk full?).");
+                }
+                ++$path_note_updates_written;
+                continue;
+            }
+            if (!array_key_exists("local_relative_path_b64", $pull_index_wal_record)) {
                 continue;
             }
             $local_index_update = [
@@ -719,6 +735,7 @@ class PullIndexJournal
         }
         fclose($pull_index_wal_file_handle);
         fclose($local_index_updates_handle);
+        fclose($path_note_updates_handle);
 
         if ($local_index_updates_written > 0) {
             sort_index_updates_keeping_last($local_index_updates_path, "path");
@@ -729,66 +746,6 @@ class PullIndexJournal
         }
         @unlink($local_index_updates_path);
 
-        $this->merge_path_notes();
-
-        if (file_put_contents($this->pull_index_wal_path, "") === false) {
-            throw new RuntimeException(
-                "Failed to clear the applied pull index WAL."
-            );
-        }
-        ($this->log_audit_message)(
-            "FILE TRUNCATE | {$this->pull_index_wal_path} | pull index WAL batch applied"
-        );
-    }
-
-    /**
-     * Merges the WAL's `note` records into the path notes file.
-     *
-     * The WAL follows completion order, so the notes are copied to a
-     * temporary file and sorted by local relative path first, keeping the last
-     * note for each path. The WAL stays until the merge has replaced the path
-     * notes file; a stop before that rebuilds the temporary file from the WAL.
-     * A final record without a newline is skipped like every other reader of
-     * the WAL skips it.
-     *
-     * @throws RuntimeException When the WAL, a note, or the path notes file
-     *                          cannot be read or written.
-     */
-    private function merge_path_notes(): void
-    {
-        $path_note_updates_path = $this->pull_index_wal_path . ".notes";
-        $pull_index_wal_file_handle = fopen($this->pull_index_wal_path, "r");
-        $path_note_updates_handle = fopen($path_note_updates_path, "w");
-        if (!$pull_index_wal_file_handle || !$path_note_updates_handle) {
-            throw new RuntimeException("Failed to prepare the path note updates.");
-        }
-        $path_note_updates_written = 0;
-        while (true) {
-            $pull_index_wal_json_line = fgets($pull_index_wal_file_handle);
-            if (
-                $pull_index_wal_json_line === false
-                || ( substr($pull_index_wal_json_line, -1) !== "\n" && feof($pull_index_wal_file_handle) )
-            ) {
-                break;
-            }
-            $pull_index_wal_record = json_decode($pull_index_wal_json_line, true);
-            if (!is_array($pull_index_wal_record)) {
-                throw new RuntimeException("Invalid pull index WAL line format.");
-            }
-            $pull_index_wal_operation = $pull_index_wal_record["op"] ?? null;
-            if ($pull_index_wal_operation !== "note") {
-                continue;
-            }
-            unset($pull_index_wal_record["op"]);
-            $path_note_json_line = Utils::json_encode_or_throw($pull_index_wal_record, JSON_UNESCAPED_SLASHES) . "\n";
-            if (fwrite($path_note_updates_handle, $path_note_json_line) !== strlen($path_note_json_line)) {
-                throw new RuntimeException("Failed to write the path note updates (disk full?).");
-            }
-            ++$path_note_updates_written;
-        }
-        fclose($pull_index_wal_file_handle);
-        fclose($path_note_updates_handle);
-
         if ($path_note_updates_written > 0) {
             sort_index_updates_keeping_last($path_note_updates_path, "local_relative_path_b64");
             PathNotes::merge_sorted_updates($this->path_notes_file, $path_note_updates_path);
@@ -798,6 +755,15 @@ class PullIndexJournal
             );
         }
         @unlink($path_note_updates_path);
+
+        if (file_put_contents($this->pull_index_wal_path, "") === false) {
+            throw new RuntimeException(
+                "Failed to clear the applied pull index WAL."
+            );
+        }
+        ($this->log_audit_message)(
+            "FILE TRUNCATE | {$this->pull_index_wal_path} | pull index WAL batch applied"
+        );
     }
 
     /**

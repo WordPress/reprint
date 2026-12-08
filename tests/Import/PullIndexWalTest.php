@@ -310,6 +310,32 @@ final class PullIndexWalTest extends TestCase
         $this->assertSame(['site/plugins/a', 'site/plugins/b'], array_column($this->readPathNotes(), 'local_relative_path'));
     }
 
+    /**
+     * An older client can apply or abort a WAL that a newer client left with
+     * a note kind the older client does not know.
+     */
+    public function testApplyingKeepsANoteKindThisClientDoesNotKnow(): void
+    {
+        $unknownNoteFields = [
+            'local_relative_path_b64' => base64_encode('site/plugins/a'),
+            'remote_absolute_path_b64' => base64_encode('/srv/site/plugins/a'),
+            'remote_type' => 'link',
+            'stored_as' => 'flattened-later',
+        ];
+        file_put_contents(
+            $this->pullStateDirectory . '/index.wal',
+            json_encode(['op' => 'note'] + $unknownNoteFields, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n"
+        );
+
+        $this->journal($this->client())->apply_pending_records('unix');
+
+        $this->assertSame(
+            json_encode($unknownNoteFields, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n",
+            file_get_contents($this->pullStateDirectory . '/path-notes.jsonl')
+        );
+        $this->assertSame('', file_get_contents($this->pullStateDirectory . '/index.wal'));
+    }
+
     public function testReplayDiscardsAnUnterminatedFinalNoteRecord(): void
     {
         $filesystemRoot = realpath($this->fileRoot);

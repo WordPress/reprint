@@ -3581,6 +3581,188 @@ final class PushEndpointsTest extends TestCase {
     }
 
     /**
+     * The index stage writes path notes before the diff starts. A stop while
+     * files-pull switches to the diff, or after the first diff checkpoint,
+     * must not let the diff's WAL truncation drop them.
+     *
+     * The first case delivers the shutdown handler right after the journal
+     * closes at the switch, as SIGTERM would. Building the diff checkpoint
+     * after setting the diff stage saved the stage with WAL offset 0 there.
+     *
+     * @dataProvider excludedHostPluginPullStopsAtTheDiff
+     */
+    public function testExcludedHostPluginNotesSurviveAStopAtTheDiff(string $stop): void
+    {
+        if (
+            !function_exists('pcntl_fork')
+            || !function_exists('posix_kill')
+            || !defined('SIGKILL')
+        ) {
+            $this->markTestSkipped('Files-pull process-death coverage requires pcntl and posix.');
+        }
+        $this->writeDocrootConfiguration([
+            'document_root' => $this->docroot,
+            'maximum_part_bytes' => 256,
+        ]);
+        $remote_document_root = (string) realpath($this->docroot);
+        $filesystem_root = $this->root . '/pulled-files';
+        $state_directory = $this->root . '/pull-push-state';
+        $host_plugin_directory = 'wp-content/mu-plugins/wpcomsh';
+        // The diff saves a checkpoint after each group of up to 200 paths,
+        // so these two site files produce one.
+        $this->writeHostPluginSourceSite($remote_document_root, $filesystem_root, $state_directory, [
+            $host_plugin_directory . '/plugin.php' => '<?php // Host package',
+            'wp-content/uploads/a.txt' => 'upload',
+            'wp-content/uploads/b.txt' => 'upload',
+        ]);
+        $pull_state_directory = dirname($this->filesPushStateDirectory($state_directory)) . '/pull';
+
+        $child = pcntl_fork();
+        $this->assertNotSame(-1, $child);
+        if ($child === 0) {
+            $stopping_client = new class(
+                $this->remote_reprint_api_url,
+                $state_directory,
+                $filesystem_root,
+                ['allow_http' => true]
+            ) extends ImportClient {
+                public bool $stop_after_first_diff_checkpoint = false;
+
+                public function save_state(): void
+                {
+                    parent::save_state();
+                    $state = $this->get_state();
+                    if (
+                        $this->stop_after_first_diff_checkpoint
+                        && $state->active_resumable_command->current_stage === 'diff'
+                        && $state->diff->index_diff_cursor !== null
+                    ) {
+                        posix_kill(getmypid(), SIGKILL);
+                    }
+                }
+            };
+            if ($stop === 'signal_while_switching_to_diff') {
+                // Files-pull first closes the journal when it switches to the diff.
+                $signalling_journal = new class(
+                    [$stopping_client, 'audit_log'],
+                    $pull_state_directory . '/index.wal',
+                    $pull_state_directory . '/remote-index.jsonl',
+                    dirname($pull_state_directory) . '/local_index.jsonl',
+                    (string) realpath($filesystem_root),
+                    $pull_state_directory . '/path-notes.jsonl'
+                ) extends PullIndexJournal {
+                    /** @var callable():void */
+                    public $on_first_close;
+
+                    public function close(): void
+                    {
+                        parent::close();
+                        $on_first_close = $this->on_first_close;
+                        $this->on_first_close = null;
+                        if ($on_first_close !== null) {
+                            $on_first_close();
+                        }
+                    }
+                };
+                $signalling_journal->on_first_close = static function () use ($stopping_client): void {
+                    $stopping_client->handle_shutdown(SIGTERM);
+                };
+                ( new ReflectionProperty(ImportClient::class, 'pull_index_journal') )->setValue($stopping_client, $signalling_journal);
+            } else {
+                $stopping_client->stop_after_first_diff_checkpoint = true;
+            }
+            ob_start();
+            try {
+                $stopping_client->run([
+                    'command' => 'files-pull',
+                    'secret' => self::SECRET,
+                    'allow_http' => true,
+                    'include_host_plugins' => false,
+                ]);
+            } catch (Throwable $error) {
+                exit(3);
+            }
+            exit(2);
+        }
+        pcntl_waitpid($child, $child_status);
+        $this->assertTrue(pcntl_wifsignaled($child_status), 'files-pull must die at the diff.');
+        $this->assertSame(SIGKILL, pcntl_wtermsig($child_status));
+        $this->assertStringContainsString('"op":"note"', (string) file_get_contents($pull_state_directory . '/index.wal'));
+
+        $resumed = $this->runFilesPullCli($filesystem_root, $state_directory, ['--exclude-host-plugins']);
+
+        $this->assertSame(0, $resumed['exit'], $resumed['output']);
+        $this->assertSame(
+            [$this->skippedHostPluginNote($remote_document_root, $host_plugin_directory)],
+            $this->readPathNotes($state_directory)
+        );
+    }
+
+    public static function excludedHostPluginPullStopsAtTheDiff(): array
+    {
+        return [
+            'signal while switching to the diff' => ['signal_while_switching_to_diff'],
+            'stop after the first diff checkpoint' => ['after_first_diff_checkpoint'],
+        ];
+    }
+
+    /**
+     * Host plugins can be a directory, a file, or a link. With `--remap`, the
+     * note uses the local relative path where the pull would have placed the
+     * item, and keeps the remote absolute path.
+     *
+     * @dataProvider hostPluginRemapOptions
+     */
+    public function testExcludingPullNotesFileDirectoryAndLinkHostPlugins(array $remap_options): void
+    {
+        $this->writeDocrootConfiguration([
+            'document_root' => $this->docroot,
+            'maximum_part_bytes' => 256,
+        ]);
+        $remote_document_root = (string) realpath($this->docroot);
+        $filesystem_root = $this->root . '/pulled-files';
+        $state_directory = $this->root . '/pull-push-state';
+        $this->writeHostPluginSourceSite($remote_document_root, $filesystem_root, $state_directory, [
+            'wp-content/mu-plugins/wpcomsh-loader.php' => '<?php // Host loader',
+            'wp-content/plugins/pressable-onepress-login/plugin.php' => '<?php // Host sign-on',
+            'wp-content/hostinger-release/hostinger.php' => '<?php // Host control',
+            'wp-content/plugins/contact-form-7/wp-contact-form-7.php' => '<?php // Contact Form 7',
+        ]);
+        symlink('../hostinger-release', $remote_document_root . '/wp-content/plugins/hostinger');
+
+        $pulled = $this->runFilesPullCli($filesystem_root, $state_directory, array_merge(['--exclude-host-plugins'], $remap_options));
+
+        $this->assertSame(0, $pulled['exit'], $pulled['output']);
+        $local_relative_path_prefix = $remap_options === [] ? ltrim($remote_document_root, '/') . '/' : '';
+        $this->assertFileExists($filesystem_root . '/' . $local_relative_path_prefix . 'wp-content/plugins/contact-form-7/wp-contact-form-7.php');
+        $expected_notes = [];
+        foreach (
+            [
+                'wp-content/mu-plugins/wpcomsh-loader.php' => 'file',
+                'wp-content/plugins/hostinger' => 'link',
+                'wp-content/plugins/pressable-onepress-login' => 'dir',
+            ] as $document_root_relative_path => $remote_type
+        ) {
+            $expected_notes[] = [
+                'local_relative_path' => $local_relative_path_prefix . $document_root_relative_path,
+                'remote_absolute_path' => $remote_document_root . '/' . $document_root_relative_path,
+                'remote_type' => $remote_type,
+                'remote_link_value' => null,
+                'stored_as' => PathNotes::STORED_AS_SKIPPED_HOST_PLUGIN,
+            ];
+        }
+        $this->assertSame($expected_notes, $this->readPathNotes($state_directory));
+    }
+
+    public static function hostPluginRemapOptions(): array
+    {
+        return [
+            'source layout' => [[]],
+            'wp-content remapped to the filesystem root' => [['--remap', ':wp-content:', ':fs-root:/wp-content']],
+        ];
+    }
+
+    /**
      * Returns the note an excluding files-pull writes for one host plugin
      * directory below the source document root.
      *
