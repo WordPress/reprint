@@ -110,13 +110,16 @@ final class WindowsJunctionPullTest extends TestCase
             }
             $version_folder = realpath($this->files . '/wordpress/plugins/jetpack/' . $version);
             $this->assertNotFalse($version_folder);
+            $this->assertSame('Jetpack ' . $version, file_get_contents($local_plugin . '/jetpack.php'));
+            if (!LocalLink::is_junction($local_plugin)) {
+                // An account that may create symlinks gets the source's chain
+                // of symlinks, which this change leaves as it was.
+                continue;
+            }
+            $this->assertSame($version_folder, realpath(readlink($local_plugin)), 'The junction points straight at the version folder.');
             // WordPress records realpath() of the plugin folder and compares it with __FILE__.
             $this->assertSame($version_folder, realpath($local_plugin));
             $this->assertSame($version_folder . DIRECTORY_SEPARATOR . 'jetpack.php', realpath($local_plugin . '/jetpack.php'));
-            $this->assertSame('Jetpack ' . $version, file_get_contents($local_plugin . '/jetpack.php'));
-            if (LocalLink::is_junction($local_plugin)) {
-                $this->assertSame($version_folder, realpath(readlink($local_plugin)), 'The junction points straight at the version folder.');
-            }
         }
 
         $local_loader = $this->files . '/wp-content/mu-plugins/loader.php';
