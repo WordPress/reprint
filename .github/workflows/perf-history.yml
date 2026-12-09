@@ -94,9 +94,12 @@ jobs:
           BENCH_LABEL: trunk
           BENCH_JSON_OUT: bench-trunk.json
           BENCH_MD_OUT: bench-trunk.md
-          BENCH_PLAYGROUND_PHP_BINARY: ${{ github.workspace }}/tests/e2e/ci/playground-php.sh
-          PLAYGROUND_PHP_USE_WASM_RUNNER: '1'
-          PLAYGROUND_PHP_VERSION: '8.3'
+          # The history page charts only these stages. The Playground SQLite
+          # stages exceed the 900 s stage limit on this dataset since the CI-only
+          # Rust parser extension was removed in #1033; users never had it, so
+          # their imports did not slow down. PR perf reports still time the
+          # Playground SQLite stages on a smaller dataset.
+          BENCH_STAGES: preflight,files-pull,db-pull,db-apply,apply-runtime
         run: node benchmark/bench-pull.mjs
 
       - name: Capture commit metadata
