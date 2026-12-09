@@ -173,6 +173,90 @@ final class LocalLinkTest extends TestCase
         $this->assertFileDoesNotExist($link_path);
     }
 
+    /**
+     * WP Cloud's plugin link reaches its version directory through two more links.
+     *
+     * `wp-content/plugins/jetpack -> ../../srv/wordpress/plugins/jetpack/latest`,
+     * `srv/wordpress -> ../wordpress`, and `latest -> 16.5-beta`.
+     */
+    public function testFinalDirectoryFollowsEveryLinkInAChain(): void
+    {
+        $plugin_link_path = $this->create_wp_cloud_plugin_chain();
+
+        $this->assertSame(
+            $this->root . '/files/wordpress/plugins/jetpack/16.5-beta',
+            LocalLink::final_directory($plugin_link_path)
+        );
+        $this->assertSame(
+            $this->root . '/files/wordpress/plugins/jetpack/16.5-beta',
+            LocalLink::final_directory($this->root . '/files/srv/wordpress/plugins/jetpack/latest')
+        );
+    }
+
+    /** A link in the chain that has not been created yet leaves nothing to point a junction at. */
+    public function testFinalDirectoryOfAnIncompleteChainIsNull(): void
+    {
+        $this->create_wp_cloud_plugin_chain();
+        Utils::remove_symlink($this->root . '/files/wordpress/plugins/jetpack/latest');
+
+        // The path the plugin link's value names.
+        $this->assertNull(LocalLink::final_directory($this->root . '/files/srv/wordpress/plugins/jetpack/latest'));
+        $this->assertNull(LocalLink::final_directory($this->root . '/files/wp-content/plugins/missing'));
+        $this->assertNull(
+            LocalLink::final_directory($this->root . '/files/wordpress/plugins/akismet/latest/akismet.php'),
+            'A file is not a directory a junction can point at.'
+        );
+    }
+
+    /**
+     * The junction for the plugin points straight at the version directory,
+     * so realpath() of the plugin folder is that directory. Every link in the
+     * chain is a junction, as for an account without the symlink privilege.
+     */
+    public function testAJunctionThroughAChainPointsAtTheFinalDirectory(): void
+    {
+        if (Utils::native_path_format() !== 'windows') {
+            $this->markTestSkipped('Junctions are a Windows substitute.');
+        }
+        $plugin_link_path = $this->create_wp_cloud_plugin_chain(true);
+        $version_directory = $this->root . '/files/wordpress/plugins/jetpack/16.5-beta';
+
+        $this->assertTrue(LocalLink::is_junction($plugin_link_path));
+        $this->assertSame(realpath($version_directory), realpath(readlink($plugin_link_path)));
+        $this->assertSame(realpath($version_directory), realpath($plugin_link_path));
+        $this->assertSame('jetpack', file_get_contents($plugin_link_path . '/jetpack.php'));
+        $plugin_link_value = LocalLink::native_link_value('../../srv/wordpress/plugins/jetpack/latest', $plugin_link_path);
+        $this->assertTrue(LocalLink::has_value($plugin_link_path, $plugin_link_value), 'A junction matches the value whose chain leads to its directory.');
+        $this->assertFalse(LocalLink::has_value($plugin_link_path, LocalLink::link_value(dirname($plugin_link_path), $this->root . '/elsewhere')));
+    }
+
+    /**
+     * Builds WP Cloud's chain of links to a plugin version directory.
+     *
+     * @param bool $as_junctions Whether to create each link as the junction an account without the symlink privilege gets.
+     * @return string Local path of the plugin link.
+     */
+    private function create_wp_cloud_plugin_chain(bool $as_junctions = false): string
+    {
+        $versions = $this->root . '/files/wordpress/plugins/jetpack';
+        mkdir($versions . '/16.5-beta', 0700, true);
+        file_put_contents($versions . '/16.5-beta/jetpack.php', 'jetpack');
+        mkdir($this->root . '/files/srv', 0700);
+        $links = [
+            [$this->root . '/files/srv/wordpress', '../wordpress'],
+            [$this->root . '/files/srv/wordpress/plugins/jetpack/latest', '16.5-beta'],
+            [$this->root . '/files/wp-content/plugins/jetpack', '../../srv/wordpress/plugins/jetpack/latest'],
+        ];
+        foreach ($links as [$link_path, $source_link_value]) {
+            $link_value = LocalLink::native_link_value($source_link_value, $link_path);
+            $this->assertTrue(
+                $as_junctions ? $this->create_substitute($link_value, $link_path) : LocalLink::create_symlink($link_value, $link_path),
+                "Could not create {$link_path}"
+            );
+        }
+        return $this->root . '/files/wp-content/plugins/jetpack';
+    }
+
     /** Calls the substitute directly, so an administrator account covers it too. */
     private function create_substitute(string $link_value, string $link_path): bool
     {
