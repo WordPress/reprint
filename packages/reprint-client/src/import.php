@@ -4634,6 +4634,7 @@ class ImportClient
         }
         $this->create_deferred_symlinks();
         $this->pull_index_journal->apply_pending_records($this->get_state()->remote_path_format());
+        $this->repoint_pulled_junctions();
 
         $this->ensure_local_index_exists();
         if ($this->pull_wp_core_abspath !== null) {
