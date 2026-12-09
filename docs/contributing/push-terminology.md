@@ -86,11 +86,7 @@ local relative path to a document-root-relative path. An **addressable mapping**
 maps every relevant local relative path to exactly one document-root-relative path below the
 document root; an **ambiguous mapping** has more than one document-root-relative path,
 and an **unaddressable mapping** has none. An **identity mapping** leaves local
-and document-root-relative paths identical. `path-mapping.json` stores the resolved
-path mapping.
-
-A state directory belongs to one filesystem root. Reusing its mapping state
-with another filesystem root is rejected.
+and document-root-relative paths identical.
 
 ## Core nouns
 
