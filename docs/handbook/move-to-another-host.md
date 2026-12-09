@@ -48,12 +48,9 @@ Run the same command to continue after interruption. See [Database transfer refe
 
 Configure the destination web server and `wp-config.php` for the destination paths and database. Do not reuse source-host database credentials. [Prepare a hosting destination](https://developer.wordpress.org/reprint/build-with-reprint/hosting/) covers cleanup and startup checks; [Runtime configuration](https://developer.wordpress.org/reprint/reference/runtime/) covers generated server configuration.
 
-With the default linked layout created above, `/srv/site/wp-load.php` and `/srv/site/wp-config.php` are symlinks pointing into `/srv/reprint-files`. Because PHP resolves `wp-load.php` through its symlink to the pulled core directory inside `/srv/reprint-files`, WordPress looks for `wp-config.php` next to that target (or one directory above it) rather than in `/srv/site`. If an editor or deployment step replaces `/srv/site/wp-config.php` with a regular file while core files remain linked, WordPress continues loading the untouched `wp-config.php` inside `/srv/reprint-files`.
+`/srv/reprint-files` mirrors the source server's file paths, so running `pull` again downloads only what changed. `/srv/site` links into that folder to give your web server a standard WordPress layout. This is why `/srv/site/wp-config.php` is a symlink into `/srv/reprint-files`: WordPress reads the file it points to, so edit that file and keep the symlink.
 
-Choose one of two ways to configure `wp-config.php`:
-
-- **Keep linked core (default):** Edit the `wp-config.php` file that the `/srv/site/wp-config.php` symlink resolves to inside `/srv/reprint-files`, and keep the symlink in `/srv/site` intact rather than replacing it with a regular file.
-- **Write a regular `wp-config.php` in `/srv/site`:** Add `--core-files=copy` to the `pull` command (or run `flat-docroot` with `--core-files=copy` and `--flatten-to=/srv/site`) so WordPress core—including `index.php` and `wp-load.php`—is copied as real files in `/srv/site`. Because `--core-files=copy` still creates `wp-config.php` as a symlink alongside `wp-content` and other non-core site files, remove `/srv/site/wp-config.php` first before writing a regular `wp-config.php` file there. Running `pull` or `flat-docroot` again against `/srv/site` will stop on that regular `wp-config.php` unless `--force` is passed (which replaces it with a symlink again).
+To keep a regular `wp-config.php` in `/srv/site` instead, add `--core-files=copy` to the `pull` command, then replace the `/srv/site/wp-config.php` symlink with your own file. This copies WordPress core into `/srv/site`. `wp-content` stays a symlink in both layouts.
 
 Before opening the copy, disable outgoing mail, scheduled jobs, payments, and other production service connections that must not run from a second site. These settings are specific to your site and are not all handled by Reprint.
 
