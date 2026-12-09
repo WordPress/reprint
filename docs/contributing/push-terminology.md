@@ -86,18 +86,7 @@ local relative path to a document-root-relative path. An **addressable mapping**
 maps every relevant local relative path to exactly one document-root-relative path below the
 document root; an **ambiguous mapping** has more than one document-root-relative path,
 and an **unaddressable mapping** has none. An **identity mapping** leaves local
-and document-root-relative paths identical. Each pull rebuilds the resolved
-path mapping from `--remap` and the preflight paths; a remote absolute path
-outside every remote absolute prefix keeps its remote spelling below the
-filesystem root. Pull state stores only a fingerprint of the resolved path
-mapping, and reusing the remote index with a different fingerprint is
-rejected. The push mapping ignores `--remap`: it removes the document root's
-local relative path, which the push plan cursor stores, from each local
-relative path.
-
-A state directory belongs to one filesystem root. Reprint does not record that
-filesystem root; the fingerprint rejects another filesystem root only when
-`--remap` targets resolve below it.
+and document-root-relative paths identical.
 
 ## Core nouns
 
