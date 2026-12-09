@@ -65,6 +65,18 @@ require_once __DIR__ . '/../class-local-link.php';
  * gone. A skipped path or a path outside the filesystem root also has no local
  * fields.
  *
+ * A `note` record adds or replaces the path note for one local path in
+ * `pull/path-notes.jsonl`. Its other fields are the note's fields (see
+ * PathNotes). It changes neither index:
+ *
+ *     {
+ *         "op": "note",
+ *         "local_relative_path_b64": "d3AtY29udGVudC9tdS1wbHVnaW5zL3dwY29tc2g=",
+ *         "remote_absolute_path_b64": "L3Nydi9zaXRlL3dwLWNvbnRlbnQvbXUtcGx1Z2lucy93cGNvbXNo",
+ *         "remote_type": "dir",
+ *         "stored_as": "skipped-host-plugin"
+ *     }
+ *
  * Applying the `+` record above writes these index entries:
  *
  *     remote index:
@@ -89,10 +101,11 @@ require_once __DIR__ . '/../class-local-link.php';
  * saved cursor. The first path after that checkpoint is processed again.
  *
  * Once the diff is complete, apply_pending_records() closes the WAL writer,
- * replaces the remote index, applies any local-index changes, and clears the
- * WAL. If the process stops during this work, the next call applies the same
- * WAL again. Repeating a `+` replaces the same entry. Repeating a `-` for an
- * absent entry leaves it absent.
+ * replaces the remote index, applies any local-index changes, merges any path
+ * notes, and clears the WAL. If the process stops during this work, the next
+ * call applies the same WAL again. Repeating a `+` replaces the same entry.
+ * Repeating a `-` for an absent entry leaves it absent. Repeating a `note`
+ * replaces the same note.
  *
  * Readers stop before a final line without a newline. Such a line lies beyond
  * the last saved WAL offset, so resume removes it and processes that path
@@ -124,6 +137,9 @@ class PullIndexJournal
     /** @var string Filesystem root used to make local paths relative. */
     private string $filesystem_root;
 
+    /** @var string Path to pull/path-notes.jsonl. */
+    private string $path_notes_file;
+
     /**
      * Stores the paths and audit callback used by this journal.
      *
@@ -134,19 +150,22 @@ class PullIndexJournal
      * @param string                $remote_index_path   Remote index path.
      * @param string                $local_index_path    Local index path.
      * @param string                $filesystem_root     Resolved filesystem root.
+     * @param string                $path_notes_file     Path to `pull/path-notes.jsonl`.
      */
     public function __construct(
         callable $log_audit_message,
         string $pull_index_wal_path,
         string $remote_index_path,
         string $local_index_path,
-        string $filesystem_root
+        string $filesystem_root,
+        string $path_notes_file
     ) {
         $this->log_audit_message = $log_audit_message;
         $this->pull_index_wal_path = $pull_index_wal_path;
         $this->remote_index_path = $remote_index_path;
         $this->local_index_path = $local_index_path;
         $this->filesystem_root = $filesystem_root;
+        $this->path_notes_file = $path_notes_file;
     }
 
     /**
@@ -414,6 +433,48 @@ class PullIndexJournal
     }
 
     /**
+     * Adds a `note` record for a local path files-pull stores differently from
+     * the source or does not download.
+     *
+     * A local path outside the filesystem root, the root itself, or a
+     * default-skipped path gets no note: neither the local index nor a push
+     * plan lists it.
+     *
+     * @param string      $local_absolute_path  Local path the source path maps to.
+     * @param string      $remote_absolute_path Source path the note stands for.
+     * @param string      $remote_type          `file`, `dir`, or `link` on the source.
+     * @param string|null $remote_link_value    Source link value, or null when
+     *                                          unknown or not a link.
+     * @param string      $stored_as            A PathNotes::STORED_AS_* value.
+     * @throws InvalidArgumentException When a note field is not allowed.
+     * @throws RuntimeException When the record cannot be appended.
+     */
+    public function record_path_note(
+        string $local_absolute_path,
+        string $remote_absolute_path,
+        string $remote_type,
+        ?string $remote_link_value,
+        string $stored_as
+    ): void {
+        $local_relative_path = $this->local_relative_path_from_local_absolute_path(
+            $local_absolute_path,
+            $remote_type === "file"
+        );
+        if ($local_relative_path === null) {
+            return;
+        }
+        $this->write_record(
+            ["op" => "note"] + PathNotes::encode([
+                "local_relative_path" => $local_relative_path,
+                "remote_absolute_path" => $remote_absolute_path,
+                "remote_type" => $remote_type,
+                "remote_link_value" => $remote_link_value,
+                "stored_as" => $stored_as,
+            ])
+        );
+    }
+
+    /**
      * Flushes WAL records before the caller saves the matching checkpoint.
      *
      * The caller flushes the WAL, reads byte_offset(), and then saves that
@@ -454,15 +515,17 @@ class PullIndexJournal
     }
 
     /**
-     * Applies every complete WAL record to the indexes.
+     * Applies every complete WAL record to the indexes and the path notes.
      *
      * The method closes the writer, builds and installs the new remote index,
-     * applies the local-index changes, and then clears the WAL. The WAL stays
-     * intact until both indexes are ready.
+     * applies the local-index changes, merges the path notes, and then clears
+     * the WAL. The WAL stays intact until both indexes and the path notes file
+     * are ready.
      *
      * A later call can repeat the full merge after an interrupted attempt.
      * Each `+` selects the final entry for its path. Each `-` omits that path.
-     * The temporary `.new` and `.local` files are rebuilt for every attempt.
+     * Each `note` replaces the note at its local path. The temporary `.new`,
+     * `.local`, and `.notes` files are rebuilt for every attempt.
      *
      * A final line without a newline lies beyond the last saved checkpoint.
      * The reader leaves it pending for diff resume to remove and replay.
@@ -601,24 +664,32 @@ class PullIndexJournal
         ($this->log_audit_message)("INDEX MERGE COMPLETE | {$this->remote_index_path} updated");
 
         /*
-         * The WAL follows completion order. The local index merge needs local
-         * path order, so write the local changes to a temporary file and sort
-         * it.
+         * The WAL follows completion order. The local index and path notes
+         * merges need local path order, so one pass writes the local changes
+         * and the notes to two temporary files, which are then sorted.
          *
-         * The WAL stays until the remote index and all local changes are
-         * saved. After a stop, this temporary file can be discarded and
-         * rebuilt. Records without a local path change only the remote index.
-         * A final record without a newline is skipped; files-pull repeats its
-         * path from the last saved cursor.
+         * The WAL stays until the remote index, all local changes, and the
+         * notes are saved. After a stop, these temporary files can be
+         * discarded and rebuilt. Records without a local path change only the
+         * remote index. A final record without a newline is skipped;
+         * files-pull repeats its path from the last saved cursor.
          */
         $local_index_updates_path = $this->pull_index_wal_path . ".local";
+        $path_note_updates_path = $this->pull_index_wal_path . ".notes";
         $pull_index_wal_file_handle = fopen($this->pull_index_wal_path, "r");
         $local_index_updates_handle = fopen($local_index_updates_path, "w");
-        if (!$pull_index_wal_file_handle || !$local_index_updates_handle) {
-            throw new RuntimeException("Failed to prepare the local index updates.");
+        $path_note_updates_handle = fopen($path_note_updates_path, "w");
+        if (!$pull_index_wal_file_handle || !$local_index_updates_handle || !$path_note_updates_handle) {
+            foreach ([$pull_index_wal_file_handle, $local_index_updates_handle, $path_note_updates_handle] as $opened_handle) {
+                if (is_resource($opened_handle)) {
+                    fclose($opened_handle);
+                }
+            }
+            throw new RuntimeException("Failed to prepare the local index and path note updates.");
         }
 
         $local_index_updates_written = 0;
+        $path_note_updates_written = 0;
         while (( $pull_index_wal_json_line = fgets($pull_index_wal_file_handle) ) !== false) {
             if (
                 substr($pull_index_wal_json_line, -1) !== "\n"
@@ -629,6 +700,18 @@ class PullIndexJournal
             $pull_index_wal_record = json_decode($pull_index_wal_json_line, true);
             if (!is_array($pull_index_wal_record)) {
                 throw new RuntimeException("Invalid pull index WAL line format.");
+            }
+            $pull_index_wal_operation = $pull_index_wal_record["op"] ?? null;
+            if ($pull_index_wal_operation === "note") {
+                // The merge copies note lines unchanged, so a note kind from a
+                // newer client survives this client's pull and abort.
+                unset($pull_index_wal_record["op"]);
+                $path_note_json_line = Utils::json_encode_or_throw($pull_index_wal_record, JSON_UNESCAPED_SLASHES) . "\n";
+                if (fwrite($path_note_updates_handle, $path_note_json_line) !== strlen($path_note_json_line)) {
+                    throw new RuntimeException("Failed to write the path note updates (disk full?).");
+                }
+                ++$path_note_updates_written;
+                continue;
             }
             if (!array_key_exists("local_relative_path_b64", $pull_index_wal_record)) {
                 continue;
@@ -652,6 +735,7 @@ class PullIndexJournal
         }
         fclose($pull_index_wal_file_handle);
         fclose($local_index_updates_handle);
+        fclose($path_note_updates_handle);
 
         if ($local_index_updates_written > 0) {
             sort_index_updates_keeping_last($local_index_updates_path, "path");
@@ -661,6 +745,16 @@ class PullIndexJournal
             );
         }
         @unlink($local_index_updates_path);
+
+        if ($path_note_updates_written > 0) {
+            sort_index_updates_keeping_last($path_note_updates_path, "local_relative_path_b64");
+            PathNotes::merge_sorted_updates($this->path_notes_file, $path_note_updates_path);
+            call_user_func(
+                $this->log_audit_message,
+                "PATH NOTES MERGE | {$path_note_updates_written} notes merged into {$this->path_notes_file}"
+            );
+        }
+        @unlink($path_note_updates_path);
 
         if (file_put_contents($this->pull_index_wal_path, "") === false) {
             throw new RuntimeException(
@@ -782,7 +876,11 @@ class PullIndexJournal
      *     local index must change.
      *
      *     @type string $op                       `+` adds or replaces; `-`
-     *                                             removes.
+     *                                             removes; `note` adds or
+     *                                             replaces a path note and
+     *                                             carries the PathNotes::encode()
+     *                                             fields instead of the
+     *                                             fields below.
      *     @type string $remote_absolute_path_b64 Base64 remote absolute path.
      *     @type int    $remote_path_ctime        Remote ctime. Present for `+`.
      *     @type int    $remote_path_size         Remote size. Present for `+`.
@@ -891,6 +989,9 @@ class PullIndexJournal
                 throw new RuntimeException("Invalid pull index WAL line format.");
             }
             $pull_index_wal_operation = $pull_index_wal_record["op"] ?? null;
+            if ($pull_index_wal_operation === "note") {
+                continue;
+            }
             if (
                 $pull_index_wal_operation === "-"
                 && !array_key_exists(

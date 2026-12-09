@@ -134,6 +134,8 @@ require_once __DIR__ . '/lib/pull/class-pull.php';
 require_once __DIR__ . '/lib/pull/class-remote-index-reader.php';
 require_once __DIR__ . '/lib/pull/class-remote-to-local-path-mapper.php';
 require_once __DIR__ . '/lib/pull/class-mapped-remote-index-builder.php';
+require_once __DIR__ . '/lib/pull/class-path-notes.php';
+require_once __DIR__ . '/lib/pull/class-path-notes-reader.php';
 require_once __DIR__ . '/lib/pull/class-pull-index-journal.php';
 
 /**
@@ -387,6 +389,9 @@ class ImportClient
     /** @var string Path to pull/deferred-symlinks.jsonl — Windows links whose targets had not arrived. */
     private $deferred_symlinks_file;
 
+    /** @var string Path to pull/path-notes.jsonl — local paths files-pull stored differently from the source or left out. */
+    private $path_notes_file;
+
     /** @var bool When true, emit detailed operation logs to stdout. Set via --verbose. */
     private $verbose_mode = false;
 
@@ -526,6 +531,17 @@ class ImportClient
      * }>
      */
     private $excluded_plugins = [];
+
+    /**
+     * Excluded plugin source paths whose path note this process already wrote.
+     *
+     * The remote index lists a non-empty directory only through its
+     * descendants, so one host plugin can match many index entries. Keeping
+     * this set to the excluded plugins writes one WAL record per plugin.
+     *
+     * @var array<string,true>
+     */
+    private $excluded_plugin_source_paths_with_path_notes = [];
 
     /** @var string[]|null Memoized get_selected_paths_pulled_before() result. */
     private $selected_paths_pulled_before = null;
@@ -745,6 +761,7 @@ class ImportClient
         $this->audit_log_file = wp_join_unix_paths($this->state_dir, "audit.log");
         $this->volatile_files_file = wp_join_unix_paths($this->pull_state_directory, "volatile-files.json");
         $this->deferred_symlinks_file = wp_join_unix_paths($this->pull_state_directory, "deferred-symlinks.jsonl");
+        $this->path_notes_file = wp_join_unix_paths($this->pull_state_directory, "path-notes.jsonl");
         $this->progress_reporter = new ProgressReporter(
             wp_join_unix_paths($this->state_dir, "progress.json")
         );
@@ -784,7 +801,8 @@ class ImportClient
             $this->pull_index_wal_path,
             $this->remote_index_file,
             $this->local_index_file,
-            $this->filesystem_root
+            $this->filesystem_root,
+            $this->path_notes_file
         );
 
         $this->state = new PullState();
@@ -4507,9 +4525,19 @@ class ImportClient
         }
 
         if ($starting_diff_stage) {
-            $this->get_state()->active_resumable_command->current_stage = "diff";
-            $this->get_state()->diff = new FileDiffProgressState();
+            // The completed index stage may have written path notes. Start
+            // the diff after them so its truncation keeps them in this batch.
+            // Build the diff checkpoint before switching the stage: an async
+            // signal saves state, and a saved diff stage with offset 0 would
+            // make resume truncate the notes. Before the switch, shutdown and
+            // the next startup apply them instead.
             $this->pull_index_journal->close();
+            clearstatcache(true, $this->pull_index_wal_path);
+            $next_file_diff_progress_state = new FileDiffProgressState();
+            $next_file_diff_progress_state->pull_index_wal_byte_offset =
+                is_file($this->pull_index_wal_path) ? (int) filesize($this->pull_index_wal_path) : 0;
+            $this->get_state()->diff = $next_file_diff_progress_state;
+            $this->get_state()->active_resumable_command->current_stage = "diff";
             if (file_exists($this->fetch_list_file)) {
                 @unlink($this->fetch_list_file);
                 $this->audit_log(
@@ -10124,6 +10152,26 @@ class ImportClient
                             ) {
                                 $apply_state->remote_paths_removed_from_local_site[] = $document_root_relative_path;
                             }
+                            // The path notes record the same omission for
+                            // the local path. files-index builds only the
+                            // next remote index and has no pull index WAL.
+                            // A stop before the next state save replays this
+                            // part, and the repeated note replaces this one.
+                            // The index omits a non-empty directory, so a
+                            // descendant stands for its directory.
+                            if (
+                                !isset($this->excluded_plugin_source_paths_with_path_notes[$excluded_source_path])
+                                && $this->get_state()->active_resumable_command->command_name === "files-pull"
+                            ) {
+                                $this->pull_index_journal->record_path_note(
+                                    $this->path_mapper()->remote_path_to_local_path($excluded_source_path),
+                                    $excluded_source_path,
+                                    $path === $excluded_source_path ? (string) ( $item["type"] ?? "file" ) : "dir",
+                                    null,
+                                    PathNotes::STORED_AS_SKIPPED_HOST_PLUGIN
+                                );
+                                $this->excluded_plugin_source_paths_with_path_notes[$excluded_source_path] = true;
+                            }
                             continue 2;
                         }
                     }
@@ -10220,6 +10268,7 @@ class ImportClient
                     // error. Keep those entries when a later command resumes.
                     $cursor = $chunk["headers"]["x-cursor"] ?? $cursor;
                     $index_state->cursor = $cursor;
+                    $this->pull_index_journal->flush();
                     $this->save_state();
                     throw $e;
                 }
@@ -10237,6 +10286,8 @@ class ImportClient
                 $cursor = $chunk["headers"]["x-cursor"] ?? $cursor;
                 $index_state->cursor = $cursor;
                 if (++$chunks_since_save >= self::SAVE_STATE_EVERY_N_CHUNKS) {
+                    // Path notes for the saved parts reach the WAL file first.
+                    $this->pull_index_journal->flush();
                     $this->save_state();
                     $chunks_since_save = 0;
                 }
@@ -10280,6 +10331,7 @@ class ImportClient
         );
 
         $this->get_state()->index->cursor = $next_remote_index_is_complete ? null : $cursor;
+        $this->pull_index_journal->flush();
         $this->save_state();
 
         return $next_remote_index_is_complete;

@@ -250,6 +250,110 @@ final class PullIndexWalTest extends TestCase
         );
     }
 
+    public function testNoteRecordsMergeIntoSortedPathNotesWithoutChangingTheIndexes(): void
+    {
+        $filesystemRoot = realpath($this->fileRoot);
+        $this->assertIsString($filesystemRoot);
+        $journal = $this->journal($this->client());
+        $journal->record_path_note($filesystemRoot . '/site/plugins/b', '/srv/site/plugins/b', 'dir', null, 'skipped-host-plugin');
+        $journal->apply_pending_records('unix');
+
+        $journal->record_remote_upsert('/srv/site/file.txt', 1, 1, 'file');
+        $journal->record_path_note($filesystemRoot . '/site/plugins/c', '/srv/site/plugins/c', 'link', '../shared/c', 'skipped-host-plugin');
+        $journal->record_path_note($filesystemRoot . '/site/plugins/a.php', '/srv/site/plugins/a.php', 'file', null, 'skipped-host-plugin');
+        // A later note for the same local path replaces the earlier one.
+        $journal->record_path_note($filesystemRoot . '/site/plugins/c', '/srv/site/plugins/c', 'dir', null, 'skipped-host-plugin');
+        // The filesystem root and paths outside it get no note.
+        $journal->record_path_note($filesystemRoot, '/srv/site', 'dir', null, 'skipped-host-plugin');
+        $journal->record_path_note(dirname($filesystemRoot) . '/elsewhere', '/srv/elsewhere', 'dir', null, 'skipped-host-plugin');
+        $journal->apply_pending_records('unix');
+
+        $this->assertSame(
+            ['site/plugins/a.php', 'site/plugins/b', 'site/plugins/c'],
+            array_column($this->readPathNotes(), 'local_relative_path')
+        );
+        $this->assertSame(
+            [
+                'local_relative_path' => 'site/plugins/c',
+                'remote_absolute_path' => '/srv/site/plugins/c',
+                'remote_type' => 'dir',
+                'remote_link_value' => null,
+                'stored_as' => 'skipped-host-plugin',
+            ],
+            $this->readPathNotes()[2]
+        );
+        $this->assertSame(['/srv/site/file.txt'], $this->remoteIndexEntryPaths());
+        $this->assertFileDoesNotExist(dirname($this->pullStateDirectory) . '/local_index.jsonl');
+        $this->assertSame('', file_get_contents($this->pullStateDirectory . '/index.wal'));
+    }
+
+    /**
+     * A process may stop after the path notes file was replaced but before
+     * the WAL was cleared. Applying the same WAL again gives the same notes.
+     */
+    public function testReplayingAnAppliedBatchKeepsTheSamePathNotes(): void
+    {
+        $filesystemRoot = realpath($this->fileRoot);
+        $this->assertIsString($filesystemRoot);
+        $journal = $this->journal($this->client());
+        $journal->record_path_note($filesystemRoot . '/site/plugins/b', '/srv/site/plugins/b', 'dir', null, 'skipped-host-plugin');
+        $journal->record_path_note($filesystemRoot . '/site/plugins/a', '/srv/site/plugins/a', 'dir', null, 'skipped-host-plugin');
+        $journal->close();
+        $pullIndexWal = (string) file_get_contents($this->pullStateDirectory . '/index.wal');
+
+        $journal->apply_pending_records('unix');
+        $pathNotesAfterFirstApply = file_get_contents($this->pullStateDirectory . '/path-notes.jsonl');
+        file_put_contents($this->pullStateDirectory . '/index.wal', $pullIndexWal);
+        $this->journal($this->client())->apply_pending_records('unix');
+
+        $this->assertSame($pathNotesAfterFirstApply, file_get_contents($this->pullStateDirectory . '/path-notes.jsonl'));
+        $this->assertSame(['site/plugins/a', 'site/plugins/b'], array_column($this->readPathNotes(), 'local_relative_path'));
+    }
+
+    /**
+     * An older client can apply or abort a WAL that a newer client left with
+     * a note kind the older client does not know.
+     */
+    public function testApplyingKeepsANoteKindThisClientDoesNotKnow(): void
+    {
+        $unknownNoteFields = [
+            'local_relative_path_b64' => base64_encode('site/plugins/a'),
+            'remote_absolute_path_b64' => base64_encode('/srv/site/plugins/a'),
+            'remote_type' => 'link',
+            'stored_as' => 'flattened-later',
+        ];
+        file_put_contents(
+            $this->pullStateDirectory . '/index.wal',
+            json_encode(['op' => 'note'] + $unknownNoteFields, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n"
+        );
+
+        $this->journal($this->client())->apply_pending_records('unix');
+
+        $this->assertSame(
+            json_encode($unknownNoteFields, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n",
+            file_get_contents($this->pullStateDirectory . '/path-notes.jsonl')
+        );
+        $this->assertSame('', file_get_contents($this->pullStateDirectory . '/index.wal'));
+    }
+
+    public function testReplayDiscardsAnUnterminatedFinalNoteRecord(): void
+    {
+        $filesystemRoot = realpath($this->fileRoot);
+        $this->assertIsString($filesystemRoot);
+        $journal = $this->journal($this->client());
+        $journal->record_path_note($filesystemRoot . '/site/plugins/a', '/srv/site/plugins/a', 'dir', null, 'skipped-host-plugin');
+        $journal->close();
+        file_put_contents(
+            $this->pullStateDirectory . '/index.wal',
+            '{"op":"note","local_relative_path_b64":"' . base64_encode('site/plugins/b'),
+            FILE_APPEND
+        );
+
+        $this->journal($this->client())->apply_pending_records('unix');
+
+        $this->assertSame(['site/plugins/a'], array_column($this->readPathNotes(), 'local_relative_path'));
+    }
+
     /**
      * @dataProvider abortCommandProvider
      */
@@ -337,6 +441,22 @@ final class PullIndexWalTest extends TestCase
             },
             $lines
         );
+    }
+
+    /** @return list<array<string,string|null>> */
+    private function readPathNotes(): array
+    {
+        $pathNotesReader = new \PathNotesReader($this->pullStateDirectory . '/path-notes.jsonl');
+        $pathNotes = [];
+        try {
+            $pathNotesReader->open();
+            for ($pathNote = $pathNotesReader->next_note(); $pathNote !== null; $pathNote = $pathNotesReader->next_note()) {
+                $pathNotes[] = $pathNote;
+            }
+        } finally {
+            $pathNotesReader->close();
+        }
+        return $pathNotes;
     }
 
     /** @return array<string,array<string,mixed>> */
