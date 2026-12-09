@@ -67,6 +67,19 @@ Use the test file for the behavior you changed. Run `composer test` for the PHPU
 
 Use `composer lint:php` for WordPress coding standards and `composer lint:php:compat` for the supported PHP syntax. Existing per-file violation counts must not increase. New code must keep the package's minimum PHP version; push's PHP 8.1 client requirement is a runtime check.
 
+### Server WP-CLI integration tests
+
+The access-command subprocess tests need Node.js and WP-CLI. Prepare a **disposable single-site WordPress installation with a loopback home URL**, OpenSSL available, and a copied, self-contained Reprint plugin bundle active. Do not symlink the plugin to your checkout. Start with no enrolled keys, stored connection token, or credential files.
+
+```sh
+cd tests/e2e
+REPRINT_CLI_TEST_PATH=/path/to/disposable-wordpress \
+REPRINT_WP_CLI_PATH=/path/to/wp-cli.phar \
+npm run test:server-cli
+```
+
+`REPRINT_WP_CLI_PATH` defaults to `/tmp/wp-cli.phar`. `E2E_WP_CLI_PHP_BINARY` selects PHP and defaults to `php`. Run this suite against each plugin distribution. It adds and removes credentials, temporarily makes the copied runtime unavailable, and **converts the installation to multisite** to test network-wide storage. Recreate the disposable installation before rerunning. The subprocesses exercise real WP-CLI parsing, formatting, exit codes, stdin, missing-runtime errors, file overrides, and token disclosure rules.
+
 ## Prepare a pull request
 
 Choose one change that a reviewer can test on its own. Explain what a user or caller could do before and what they can do after the change. Include steps that reproduce the problem or demonstrate the new behavior.
