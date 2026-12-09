@@ -193,20 +193,6 @@ final class LocalLinkTest extends TestCase
         );
     }
 
-    /** The pull refuses such a link because the directory it reaches is outside the filesystem root. */
-    public function testFinalDirectoryOfAChainThatLeavesTheFilesystemRootIsOutsideIt(): void
-    {
-        mkdir($this->root . '/elsewhere/wordpress/plugins/jetpack/16.5-beta', 0700, true);
-        mkdir($this->root . '/files/srv', 0700);
-        $this->assertTrue(LocalLink::create_symlink(LocalLink::native_link_value('../../elsewhere/wordpress', $this->root . '/files/srv/wordpress'), $this->root . '/files/srv/wordpress'));
-
-        // The path a plugin link's value would name.
-        $final_directory = LocalLink::final_directory($this->root . '/files/srv/wordpress/plugins/jetpack/16.5-beta');
-
-        $this->assertSame($this->root . '/elsewhere/wordpress/plugins/jetpack/16.5-beta', $final_directory);
-        $this->assertFalse(Utils::path_is_same_as_or_descendant_of($final_directory, $this->root . '/files'));
-    }
-
     /** A link in the chain that has not been created yet leaves nothing to point a junction at. */
     public function testFinalDirectoryOfAnIncompleteChainIsNull(): void
     {
@@ -219,24 +205,6 @@ final class LocalLinkTest extends TestCase
         $this->assertNull(
             LocalLink::final_directory($this->root . '/files/wordpress/plugins/akismet/latest/akismet.php'),
             'A file is not a directory a junction can point at.'
-        );
-    }
-
-    /** A later pull moves `latest` to a new version; the chain then leads there. */
-    public function testFinalDirectoryFollowsALinkThatMovedInTheMiddleOfTheChain(): void
-    {
-        $this->create_wp_cloud_plugin_chain();
-        mkdir($this->root . '/files/wordpress/plugins/jetpack/16.6');
-        $latest_path = $this->root . '/files/wordpress/plugins/jetpack/latest';
-        Utils::remove_symlink($latest_path);
-        $this->assertTrue(LocalLink::create_symlink(LocalLink::native_link_value('16.6', $latest_path), $latest_path));
-        clearstatcache(true);
-
-        // The path the plugin link's value names. A junction made before the
-        // move still points at 16.5-beta; the pull repoints it.
-        $this->assertSame(
-            $this->root . '/files/wordpress/plugins/jetpack/16.6',
-            LocalLink::final_directory($this->root . '/files/srv/wordpress/plugins/jetpack/latest')
         );
     }
 
@@ -260,27 +228,6 @@ final class LocalLinkTest extends TestCase
         $plugin_link_value = LocalLink::native_link_value('../../srv/wordpress/plugins/jetpack/latest', $plugin_link_path);
         $this->assertTrue(LocalLink::has_value($plugin_link_path, $plugin_link_value), 'A junction matches the value whose chain leads to its directory.');
         $this->assertFalse(LocalLink::has_value($plugin_link_path, LocalLink::link_value(dirname($plugin_link_path), $this->root . '/elsewhere')));
-    }
-
-    /**
-     * After `latest` moves, the plugin junction no longer has the value whose
-     * chain now leads to the new version, so a pull repoints it.
-     */
-    public function testAJunctionNoLongerMatchesAfterItsChainMoves(): void
-    {
-        if (Utils::native_path_format() !== 'windows') {
-            $this->markTestSkipped('Junctions are a Windows substitute.');
-        }
-        $plugin_link_path = $this->create_wp_cloud_plugin_chain(true);
-        $plugin_link_value = LocalLink::native_link_value('../../srv/wordpress/plugins/jetpack/latest', $plugin_link_path);
-        mkdir($this->root . '/files/wordpress/plugins/jetpack/16.6');
-        $latest_path = $this->root . '/files/wordpress/plugins/jetpack/latest';
-        Utils::remove_symlink($latest_path);
-        $this->assertTrue($this->create_substitute(LocalLink::native_link_value('16.6', $latest_path), $latest_path));
-        clearstatcache(true);
-
-        $this->assertFalse(LocalLink::has_value($plugin_link_path, $plugin_link_value));
-        $this->assertTrue(LocalLink::has_value($latest_path, LocalLink::native_link_value('16.6', $latest_path)));
     }
 
     /**

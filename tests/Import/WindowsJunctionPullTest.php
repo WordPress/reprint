@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use WordPress\Reprint\Server\Utils;
 
 require_once __DIR__ . '/../../packages/reprint-client/src/import.php';
+require_once __DIR__ . '/LinkOrCopyAssertions.php';
 
 /**
  * A Windows account that may not create symlinks pulls WP Cloud's chains of
@@ -23,6 +24,8 @@ require_once __DIR__ . '/../../packages/reprint-client/src/import.php';
  */
 final class WindowsJunctionPullTest extends TestCase
 {
+    use LinkOrCopyAssertions;
+
     private const WP_CONTENT = '/srv/htdocs/wp-content';
 
     private string $root;
@@ -111,11 +114,12 @@ final class WindowsJunctionPullTest extends TestCase
             $version_folder = realpath($this->files . '/wordpress/plugins/jetpack/' . $version);
             $this->assertNotFalse($version_folder);
             $this->assertSame('Jetpack ' . $version, file_get_contents($local_plugin . '/jetpack.php'));
-            if (!LocalLink::is_junction($local_plugin)) {
+            if (self::php_can_create_symlinks()) {
                 // An account that may create symlinks gets the source's chain
                 // of symlinks, which this change leaves as it was.
                 continue;
             }
+            $this->assertTrue(LocalLink::is_junction($local_plugin), 'An account that may not create symlinks gets a junction.');
             $this->assertSame($version_folder, realpath(readlink($local_plugin)), 'The junction points straight at the version folder.');
             // WordPress records realpath() of the plugin folder and compares it with __FILE__.
             $this->assertSame($version_folder, realpath($local_plugin));
@@ -124,7 +128,7 @@ final class WindowsJunctionPullTest extends TestCase
 
         $local_loader = $this->files . '/wp-content/mu-plugins/loader.php';
         $this->assertSame('loader', file_get_contents($local_loader));
-        if (!LocalLink::is_link($local_loader)) {
+        if (!self::php_can_create_symlinks()) {
             $copy_lines = preg_grep('~mu-plugins/loader\.php.*cop~i', file($this->root . '/state/audit.log'));
             $this->assertNotEmpty($copy_lines, 'The audit log must say the file link became a copy.');
         }
