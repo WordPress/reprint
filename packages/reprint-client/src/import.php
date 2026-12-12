@@ -13900,7 +13900,7 @@ class ImportClient
      * @param string $remote_absolute_path Remote path of the link.
      * @param string $local_absolute_path  Local path of the link.
      * @param string $local_link_value     Link value for the local filesystem.
-     * @param string $source_link_value    Link value the source sent, for progress messages.
+     * @param string $source_link_value    Link value the source sent, for progress messages and the recorded size.
      * @param int    $ctime                Source ctime of the link, or 0.
      */
     private function place_symlink(
@@ -13943,11 +13943,16 @@ class ImportClient
             $this->audit_log("Symlink: {$remote_absolute_path} -> {$local_link_value}", false);
         }
 
+        // The source index reports a link's lstat() size, which POSIX defines
+        // as the length of its value. Record the same size, or the next delta
+        // pull sees every link as changed and fetches it again. As for files,
+        // a link repointed to a value of the same length within the same
+        // ctime second looks unchanged.
         if ($ctime > 0) {
             $this->pull_index_journal->record_remote_upsert(
                 $remote_absolute_path,
                 $ctime,
-                0,
+                strlen($source_link_value),
                 "link",
                 $local_absolute_path
             );
@@ -13970,7 +13975,7 @@ class ImportClient
      *
      * @param string $remote_absolute_path Remote path of the link.
      * @param string $local_link_value     Link value for the local filesystem.
-     * @param string $source_link_value    Link value the source sent, for progress messages.
+     * @param string $source_link_value    Link value the source sent, for progress messages and the recorded size.
      * @param int    $ctime                Source ctime of the link, or 0.
      */
     private function defer_symlink(string $remote_absolute_path, string $local_link_value, string $source_link_value, int $ctime): void

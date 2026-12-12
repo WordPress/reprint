@@ -639,6 +639,30 @@ final class UnixSymlinkPathTest extends TestCase {
     }
 
     /**
+     * A delta pull must not fetch an unchanged link again.
+     *
+     * The source reports a link's size as the length of its value, so the
+     * remote index must record that size too, or every link looks changed.
+     */
+    public function testDeltaPullSkipsUnchangedLinks(): void
+    {
+        mkdir($this->source . '/plugins/real', 0700, true);
+        file_put_contents($this->source . '/plugins/real/plugin.php', 'plugin');
+        symlink('real', $this->source . '/plugins/alias');
+        $arguments = ['--include=' . $this->source];
+
+        $this->pull_files($arguments);
+        $this->pull_files(array_merge($arguments, ['--abort']));
+        $this->pull_files($arguments);
+
+        $this->assertSame('real', readlink($this->root . '/files' . $this->source . '/plugins/alias'));
+        $this->assertSame(1, substr_count(
+            file_get_contents($this->root . '/state/audit.log'),
+            'Added to the fetch list: ' . $this->source . '/plugins/alias'
+        ), 'Only the first pull may fetch the link.');
+    }
+
+    /**
      * Seed file-only preflight metadata, then run the real CLI, index endpoint, and file endpoint.
      *
      * @param string[] $arguments Additional CLI path selections and remaps.
