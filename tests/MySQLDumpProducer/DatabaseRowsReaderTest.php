@@ -213,8 +213,8 @@ class DatabaseRowsReaderTest extends MySQLDumpProducerTestBase {
         }
         $this->assertSame($expected, $actual);
         $version = $this->pdo->query('SELECT VERSION()')->fetchColumn();
-        $literal = strpos($version, '5.5.') === 0 && stripos($version, 'MariaDB') === false
-            ? "UNHEX('00ff')" : "FROM_BASE64('AP8=')";
+        $literal = DatabaseRowsReader::version_supports_from_base64($version)
+            ? "FROM_BASE64('AP8=')" : "UNHEX('00ff')";
         $this->assertSame('`legacy_keys`.`suffix` = ' . $literal,
             $reader->build_comparison('suffix', "\x00\xFF", '='));
         $this->assertSame("`legacy_keys`.`suffix` = FROM_BASE64('AP8=')",
