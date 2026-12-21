@@ -46,7 +46,7 @@ The host needs JSON and hash support. PDO with its MySQL driver is recommended; 
 
 The client sends POST requests with custom authentication headers to the site's Reprint API address. Security layers in front of the site must let those requests through: a Cloudflare browser challenge, a Wordfence request limit, or a proxy that strips custom headers stops the copy. See [Troubleshooting](https://developer.wordpress.org/reprint/guides/troubleshooting/#a-security-service-blocks-the-client).
 
-MySQL 5.5 sources are supported. This does not imply MySQL 5.5 destination support: the destination must accept the exported schema and collations. See [Database transfer reference](https://developer.wordpress.org/reprint/reference/database-transfers/) for import behavior.
+MySQL 5.5 and MariaDB 5.5 sources are supported. This does not imply destination support for either: the destination must accept the exported schema and collations. See [Database transfer reference](https://developer.wordpress.org/reprint/reference/database-transfers/) for import behavior.
 
 ### Multisite sources
 

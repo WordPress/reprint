@@ -1303,14 +1303,24 @@ class DatabaseRowsReader {
     {
         if ($this->supports_from_base64 === null) {
             $version = $this->db->query('SELECT VERSION()')->fetchColumn();
-            // MariaDB may report a 5.5.5 compatibility prefix even on modern servers.
-            $this->supports_from_base64 = stripos($version, 'MariaDB') !== false
-                || version_compare($version, '5.6.1', '>=');
+            $this->supports_from_base64 = self::version_supports_from_base64($version);
         }
         if ($this->supports_from_base64) {
             return "FROM_BASE64('" . base64_encode($value) . "')";
         }
         return "UNHEX('" . bin2hex($value) . "')";
+    }
+
+    /** FROM_BASE64() arrived in MySQL 5.6.1 and MariaDB 10.0.5. */
+    public static function version_supports_from_base64(string $version): bool
+    {
+        if (stripos($version, 'MariaDB') !== false) {
+            // MariaDB 10 may prefix its version with 5.5.5- so older MySQL replicas accept it.
+            $version = str_replace('5.5.5-', '', $version);
+            // The suffix matters: version_compare() sorts 10.0.5-MariaDB below 10.0.5.
+            return version_compare($version, '10.0.5-MariaDB', '>=');
+        }
+        return version_compare($version, '5.6.1', '>=');
     }
 
     /**
