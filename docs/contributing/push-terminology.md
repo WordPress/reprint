@@ -74,7 +74,11 @@ local relative path to a document-root-relative path.
   and now are the patch base and head. The planner owns the index diff and the
   active deletion roots file.
 - The **pull index WAL** records completed pull mutations awaiting application
-  to the remote and local indexes.
+  to the remote and local indexes, and path notes awaiting the path notes file.
+- The **path notes file** lists local relative paths that files-pull stored
+  differently from the source, did not download, or, for
+  `skipped-host-plugin`, once left out, sorted like the local index. A **path
+  note** is one line of it. Use `$path_notes_file` and `$path_note`.
 - A **pull plan** lists remote absolute paths still scheduled for download or
   deletion. A **push plan** maps local relative paths to document-root-relative
   paths.
@@ -194,6 +198,7 @@ their parent directories.
         │   ├── index.wal
         │   ├── remote-index.next.jsonl
         │   ├── fetch-list.jsonl
+        │   ├── path-notes.jsonl
         │   ├── volatile-files.json
         │   └── sql-stats.json
         └── push/
@@ -212,6 +217,7 @@ Use these path names:
 | Pull index WAL | `$pull_index_wal_path` |
 | Next remote index file | `$next_remote_index_file` |
 | Fetch list file | `$fetch_list_file` |
+| Path notes file | `$path_notes_file` |
 | Volatile files file | `$volatile_files_file` |
 | SQL statistics file | `$sql_stats_file` |
 | Audit log file | `$audit_log_file` |
@@ -250,8 +256,9 @@ Call the single pull-side write-ahead log the **pull index WAL**. It lives at
 `$pull_index_wal_handle`. Each record always carries the remote index
 projection and also carries the local index projection when files-pull
 completed a non-skipped local mutation beneath the filesystem root. Applying
-a batch updates the remote index first, then the local index, and clears the
-records only after both replacements finish.
+a batch updates the remote index first, then the local index, then merges its
+`note` records into `pull/path-notes.jsonl`, and clears the records only after
+all three replacements finish.
 
 The empty WAL remains until files-pull completes. A retained WAL
 is consumed only while resuming or aborting the interrupted files-pull,
