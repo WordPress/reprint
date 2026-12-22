@@ -55,4 +55,7 @@ if (isset($_GET['reprint-api'])) {
 // Register the option-backed configuration, then the settings page.
 require_once __DIR__ . '/wordpress/configuration.php';
 \WordPress\Reprint\Server\Plugin\register_wordpress_configuration();
+if (defined('WP_CLI') && WP_CLI) {
+    require_once __DIR__ . '/wordpress/cli.php';
+}
 require_once __DIR__ . '/wordpress/reprint-server.php';

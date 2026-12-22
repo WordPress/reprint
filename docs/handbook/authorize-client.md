@@ -30,6 +30,44 @@ Choose **Generate new token**, then **Save connection token**. This token acts a
 
 Replace `--private-key-path=...` with `--secret='TOKEN'` on commands that contact the source. Replace `TOKEN` with the saved value and include it again when resuming. Your shell history may retain the token.
 
+## From the command line
+
+With shell access to the source site, you can authorize a client through WP-CLI instead of signing in to wp-admin. Install and activate the Reprint server plugin first, then run these commands from the WordPress directory or supply WP-CLI's `--path` option.
+
+```sh
+wp reprint status
+wp reprint status --format=json
+```
+
+Status reports the site's Reprint API URL, the required authentication scheme (`key` or `hmac`), whether access is configured, whether an effective connection token exists, whether credentials come from files, and whether the server runtime is available. For `key` authentication, supply the public key printed by your Reprint client, either as a quoted argument or on stdin:
+
+```sh
+wp reprint key add 'PUBLIC_KEY_FROM_CLIENT'
+wp reprint key add - < /path/to/reprint-client.pub
+ssh source-host wp --path=/path/to/wordpress reprint key add - < ~/.reprint/id.pub
+wp reprint key list
+wp reprint key list --format=json
+wp reprint key remove KEY_ID
+```
+
+`key add` prints the enrolled key ID. The public key must be a Reprint Migration Token or a `BEGIN PUBLIC KEY` PEM block containing an RSA key of at least 3072 bits. An SSH-format public key is not accepted.
+
+`key list` reports `key_id` and `added_at`. Table dates are UTC; `unknown` means the enrollment date is unavailable. JSON uses integer Unix timestamps, with `0` for an unknown date. CSV, YAML, and count formats are also supported.
+
+For `hmac` authentication, store a connection token supplied by your client, or generate a new one:
+
+```sh
+wp reprint token set - < /path/to/protected-connection-token
+wp reprint token generate
+wp reprint token remove
+```
+
+`token set TOKEN` also accepts an argument, but shell history and process listings may expose it. Stdin avoids putting it in the command arguments. Token input must be nonempty and unchanged by WordPress text sanitization, with no control characters or surrounding whitespace. Stdin may end with one newline; embedded newlines are rejected. Use `token remove` to remove the stored token.
+
+`token generate` stores a new token and prints it once. Copy it into your client's `--secret` option and keep it private. Avoid CI logs, shell tracing, and shared terminal recordings when handling tokens. No command displays an existing token. Storing or generating a token does not change the required authentication scheme.
+
+The commands work without an admin browser session, but WordPress and the plugin must still load successfully. A fatal error during bootstrap can prevent them from running.
+
 ## Remove access
 
 In **Tools → Reprint Server**, find the client's Migration Token ID and choose **Remove Migration Token**. For connection-token access, clear or replace the connection token; this disconnects clients using the old value.
