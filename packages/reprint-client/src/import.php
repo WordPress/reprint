@@ -5462,6 +5462,9 @@ class ImportClient
                     $symlink_target,
                     $this->get_state()->remote_path_format()
                 );
+                // The next remote index keeps an intermediate link's readlink()
+                // value; the remote index records it before the local rewrite.
+                $source_link_value = $symlink_target;
 
                 // Repoint through the same seam regular symlink chunks use, so the
                 // link targets wherever the content actually landed (filesystem root,
@@ -5525,6 +5528,28 @@ class ImportClient
                 if (LocalLink::has_value($local_absolute_path, $symlink_target)) {
                     if ($remote_index_records_pulled_link) {
                         $this->remember_link_a_pull_wrote($local_absolute_path, $symlink_target);
+                        // Intermediate links never enter the fetch list, so
+                        // this is the only place their entry is refreshed. A
+                        // new source value can still give the same local
+                        // value, and an entry from before link values were
+                        // saved has none. A link no pull recorded stays
+                        // unrecorded.
+                        $next_remote_path_ctime = (int) ( $next_remote_index_entry["ctime"] ?? 0 );
+                        $next_remote_path_size = (int) ( $next_remote_index_entry["size"] ?? 0 );
+                        if (
+                            ( $remote_index_entry["link_value"] ?? null ) !== $source_link_value
+                            || $remote_index_entry["ctime"] !== $next_remote_path_ctime
+                            || $remote_index_entry["size"] !== $next_remote_path_size
+                        ) {
+                            $this->pull_index_journal->record_remote_upsert(
+                                $remote_absolute_path,
+                                $next_remote_path_ctime,
+                                $next_remote_path_size,
+                                "link",
+                                $local_absolute_path,
+                                $source_link_value
+                            );
+                        }
                     }
                     continue;
                 }
@@ -5579,7 +5604,8 @@ class ImportClient
                         (int) ($next_remote_index_entry["ctime"] ?? 0),
                         (int) ($next_remote_index_entry["size"] ?? 0),
                         "link",
-                        $local_absolute_path
+                        $local_absolute_path,
+                        $source_link_value
                     );
                     $this->audit_log(
                         "INTERMEDIATE SYMLINK: {$remote_absolute_path} -> {$symlink_target}",
@@ -13787,7 +13813,7 @@ class ImportClient
                     // length of the value) or the next pull fetches it again.
                     // A link no pull recorded is never adopted this way.
                     if ($ctime > 0 && $this->remote_index_records_pulled_link($path)) {
-                        $this->pull_index_journal->record_remote_upsert($path, $ctime, strlen($target), "link", $local_absolute_path);
+                        $this->pull_index_journal->record_remote_upsert($path, $ctime, strlen($target), "link", $local_absolute_path, $target);
                         $this->remember_link_a_pull_wrote($local_absolute_path, $target_for_local);
                         $this->audit_log("Symlink unchanged: {$path} -> {$target_for_local}", false);
                         $this->output_progress([
@@ -13900,7 +13926,7 @@ class ImportClient
      * @param string $remote_absolute_path Remote path of the link.
      * @param string $local_absolute_path  Local path of the link.
      * @param string $local_link_value     Link value for the local filesystem.
-     * @param string $source_link_value    Link value the source sent, for progress messages.
+     * @param string $source_link_value    Link value the source sent, for progress messages and the remote index.
      * @param int    $ctime                Source ctime of the link, or 0.
      */
     private function place_symlink(
@@ -13949,7 +13975,8 @@ class ImportClient
                 $ctime,
                 0,
                 "link",
-                $local_absolute_path
+                $local_absolute_path,
+                $source_link_value
             );
         }
 
@@ -13970,7 +13997,7 @@ class ImportClient
      *
      * @param string $remote_absolute_path Remote path of the link.
      * @param string $local_link_value     Link value for the local filesystem.
-     * @param string $source_link_value    Link value the source sent, for progress messages.
+     * @param string $source_link_value    Link value the source sent, for progress messages and the remote index.
      * @param int    $ctime                Source ctime of the link, or 0.
      */
     private function defer_symlink(string $remote_absolute_path, string $local_link_value, string $source_link_value, int $ctime): void

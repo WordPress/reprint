@@ -251,6 +251,75 @@ final class PullIndexWalTest extends TestCase
     }
 
     /**
+     * A link's source value travels from the WAL into the remote index, through
+     * both the in-order merge and the sorted copy used for out-of-order
+     * records, and a kept entry retains it when other paths change.
+     */
+    public function testLinkValueReachesTheRemoteIndexAndSurvivesLaterMerges(): void
+    {
+        $journal = $this->journal($this->client());
+        $journal->record_remote_upsert('/site/a/link', 1, 0, 'link', null, '../b.txt');
+        $journal->record_remote_upsert('/site/b.txt', 1, 1, 'file');
+        $journal->apply_pending_records('unix');
+        $this->assertSame(
+            ['/site/a/link' => '../b.txt', '/site/b.txt' => null],
+            $this->remoteIndexLinkValues()
+        );
+
+        // Out of order: the WAL is copied and sorted before the merge.
+        $journal->record_remote_upsert('/site/d/link', 2, 0, 'link', null, "/srv/\xff/value");
+        $journal->record_remote_upsert('/site/c/link', 2, 0, 'link', null, 'c-value');
+        $journal->apply_pending_records('unix');
+        $this->assertSame(
+            [
+                '/site/a/link' => '../b.txt',
+                '/site/b.txt' => null,
+                '/site/c/link' => 'c-value',
+                '/site/d/link' => "/srv/\xff/value",
+            ],
+            $this->remoteIndexLinkValues()
+        );
+    }
+
+    /** A WAL written before link values existed replays as links with an unknown value. */
+    public function testReplayOfAWalWithoutLinkValuesLeavesTheValueUnknown(): void
+    {
+        file_put_contents(
+            $this->pullStateDirectory . '/index.wal',
+            json_encode([
+                'op' => '+',
+                'remote_absolute_path_b64' => base64_encode('/site/old-link'),
+                'remote_path_ctime' => 42,
+                'remote_path_size' => 0,
+                'remote_path_type' => 'link',
+            ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n"
+        );
+
+        $this->journal($this->client())->apply_pending_records('unix');
+
+        $this->assertSame(['/site/old-link' => null], $this->remoteIndexLinkValues());
+    }
+
+    public function testCorruptWalLinkValueIsRejected(): void
+    {
+        file_put_contents(
+            $this->pullStateDirectory . '/index.wal',
+            json_encode([
+                'op' => '+',
+                'remote_absolute_path_b64' => base64_encode('/site/link'),
+                'remote_path_ctime' => 42,
+                'remote_path_size' => 0,
+                'remote_path_type' => 'link',
+                'remote_link_value_b64' => 'not base64!',
+            ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n"
+        );
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Invalid pull index WAL remote link value for /site/link');
+        $this->journal($this->client())->apply_pending_records('unix');
+    }
+
+    /**
      * @dataProvider abortCommandProvider
      */
     public function testAbortReplaysAndRemovesThePullIndexWal(string $command): void
@@ -263,6 +332,14 @@ final class PullIndexWalTest extends TestCase
                 'remote_path_ctime' => 42,
                 'remote_path_size' => 5,
                 'remote_path_type' => 'file',
+            ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n"
+            . json_encode([
+                'op' => '+',
+                'remote_absolute_path_b64' => base64_encode('/site/aborted-link'),
+                'remote_path_ctime' => 42,
+                'remote_path_size' => 0,
+                'remote_path_type' => 'link',
+                'remote_link_value_b64' => base64_encode('aborted.txt'),
             ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n"
         );
         \write_current_pull_state($this->client(), [
@@ -277,7 +354,10 @@ final class PullIndexWalTest extends TestCase
             'abort' => true,
         ]);
 
-        $this->assertSame('/site/aborted.txt', $this->firstRemoteIndexEntryPath());
+        $this->assertSame(
+            ['/site/aborted-link' => 'aborted.txt', '/site/aborted.txt' => null],
+            $this->remoteIndexLinkValues()
+        );
         $this->assertFileDoesNotExist(
             $this->pullStateDirectory . '/index.wal'
         );
@@ -337,6 +417,22 @@ final class PullIndexWalTest extends TestCase
             },
             $lines
         );
+    }
+
+    /** @return array<string,string|null> Link value by remote absolute path, or null when none is recorded. */
+    private function remoteIndexLinkValues(): array
+    {
+        $lines = file(
+            $this->pullStateDirectory . '/remote-index.jsonl',
+            FILE_IGNORE_NEW_LINES
+        );
+        $this->assertIsArray($lines);
+        $link_values = [];
+        foreach ($lines as $line) {
+            $entry = \RemoteIndexReader::decode_index_line($line, 'unix');
+            $link_values[$entry['path']] = $entry['link_value'] ?? null;
+        }
+        return $link_values;
     }
 
     /** @return array<string,array<string,mixed>> */

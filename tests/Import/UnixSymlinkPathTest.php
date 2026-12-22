@@ -492,6 +492,146 @@ final class UnixSymlinkPathTest extends TestCase {
         $this->assertSame('remote cache', file_get_contents($files . '/site/drop-ins/remote-cache.php'));
     }
 
+    /**
+     * The remote index keeps each link's value from the source, not the value written locally.
+     *
+     * The plugin link's absolute value is rewritten by `--remap`, the
+     * intermediate `latest` link is recreated after the fetch, and the file link
+     * keeps its relative value. A later pull of the unchanged links keeps the
+     * recorded values.
+     */
+    public function testRemoteIndexKeepsTheSourceLinkValues(): void
+    {
+        $arguments = $this->create_linked_plugin_source();
+        $this->pull_files($arguments);
+        $files = $this->root . '/files';
+        $this->assertSame('../../shared/akismet/latest', readlink($files . '/site/plugins/akismet'),
+            'The --remap rewrite must change the local value of the plugin link.');
+        $this->assertSame('Akismet 5.3', file_get_contents($files . '/site/plugins/akismet/akismet.php'));
+
+        $expected_link_values = $this->linked_plugin_source_link_values();
+        $this->assertSame($expected_link_values, $this->remote_index_link_values());
+
+        $this->pull_files(array_merge($arguments, ['--abort']));
+        $this->pull_files($arguments);
+        $this->assertSame($expected_link_values, $this->remote_index_link_values());
+    }
+
+    /**
+     * The remote index follows a source link value that changes between pulls.
+     *
+     * The intermediate `latest` link moves from `5.3` to an absolute value for
+     * the same directory, which `--remap` turns back into the same local value,
+     * so the local link stays as it was. A regular link moves to another file.
+     */
+    public function testRemoteIndexFollowsChangedSourceLinkValues(): void
+    {
+        $arguments = $this->create_linked_plugin_source();
+        $this->pull_files($arguments);
+        $files = $this->root . '/files';
+        $this->assertSame('5.3', readlink($files . '/shared/akismet/latest'));
+
+        // The index compares a link's ctime in whole seconds.
+        sleep(1);
+        $versions = $this->root . '/shared/akismet';
+        unlink($versions . '/latest');
+        symlink($versions . '/5.3', $versions . '/latest');
+        unlink($this->source . '/plugins/object-cache.php');
+        file_put_contents($this->source . '/drop-ins/other-cache.php', 'other cache');
+        symlink('../drop-ins/other-cache.php', $this->source . '/plugins/object-cache.php');
+        $this->pull_files(array_merge($arguments, ['--abort']));
+        $this->pull_files($arguments);
+
+        $this->assertSame('5.3', readlink($files . '/shared/akismet/latest'),
+            'The new absolute value must still give the same local value.');
+        $this->assertSame('other cache', file_get_contents($files . '/site/plugins/object-cache.php'));
+        $this->assertSame([
+            $versions . '/latest' => $versions . '/5.3',
+            $this->source . '/plugins/akismet' => $versions . '/latest',
+            $this->source . '/plugins/object-cache.php' => '../drop-ins/other-cache.php',
+        ], $this->remote_index_link_values());
+    }
+
+    /**
+     * A pull records the link values missing from a remote index an older Reprint wrote.
+     *
+     * Older versions wrote link entries without `link_value_b64`. The
+     * intermediate `latest` link is never fetched and already has its value
+     * locally, so only the intermediate-link pass can fill its entry.
+     */
+    public function testPullFillsLinkValuesMissingFromAnOlderRemoteIndex(): void
+    {
+        $arguments = $this->create_linked_plugin_source();
+        $this->pull_files($arguments);
+
+        $remote_index_files = glob($this->root . '/state/remotes/*/pull/remote-index.jsonl');
+        $this->assertCount(1, $remote_index_files);
+        $older_remote_index = '';
+        foreach (file($remote_index_files[0], FILE_IGNORE_NEW_LINES) as $line) {
+            $entry = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
+            unset($entry['link_value_b64']);
+            $older_remote_index .= json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        }
+        file_put_contents($remote_index_files[0], $older_remote_index);
+        $this->assertSame(
+            array_fill_keys(array_keys($this->linked_plugin_source_link_values()), null),
+            $this->remote_index_link_values()
+        );
+
+        $this->pull_files(array_merge($arguments, ['--abort']));
+        $this->pull_files($arguments);
+        $this->assertSame($this->linked_plugin_source_link_values(), $this->remote_index_link_values());
+    }
+
+    /**
+     * Builds a WP Cloud-style plugin link through an intermediate `latest` link, plus a file link.
+     *
+     * @return string[] Pull arguments which remap the site and the shared plugin copies.
+     */
+    private function create_linked_plugin_source(): array
+    {
+        $versions = $this->root . '/shared/akismet';
+        mkdir($versions . '/5.3', 0700, true);
+        file_put_contents($versions . '/5.3/akismet.php', 'Akismet 5.3');
+        symlink('5.3', $versions . '/latest');
+        mkdir($this->source . '/plugins', 0700, true);
+        mkdir($this->source . '/drop-ins', 0700, true);
+        file_put_contents($this->source . '/drop-ins/remote-cache.php', 'remote cache');
+        symlink($versions . '/latest', $this->source . '/plugins/akismet');
+        symlink('../drop-ins/remote-cache.php', $this->source . '/plugins/object-cache.php');
+        return ['--include=' . $this->source,
+            '--remap', $this->source, ':fs-root:/site', '--remap', $this->root . '/shared', ':fs-root:/shared'];
+    }
+
+    /** @return array<string,string> Source link value by remote absolute path for create_linked_plugin_source(). */
+    private function linked_plugin_source_link_values(): array
+    {
+        return [
+            $this->root . '/shared/akismet/latest' => '5.3',
+            $this->source . '/plugins/akismet' => $this->root . '/shared/akismet/latest',
+            $this->source . '/plugins/object-cache.php' => '../drop-ins/remote-cache.php',
+        ];
+    }
+
+    /**
+     * Reads the link entries of the saved remote index.
+     *
+     * @return array<string,string|null> Link value by remote absolute path, or null when none is recorded.
+     */
+    private function remote_index_link_values(): array
+    {
+        $remote_index_files = glob($this->root . '/state/remotes/*/pull/remote-index.jsonl');
+        $this->assertCount(1, $remote_index_files);
+        $link_values = [];
+        foreach (file($remote_index_files[0], FILE_IGNORE_NEW_LINES) as $line) {
+            $entry = \RemoteIndexReader::decode_index_line($line, 'unix');
+            if ($entry['type'] === 'link') {
+                $link_values[$entry['path']] = $entry['link_value'] ?? null;
+            }
+        }
+        return $link_values;
+    }
+
     /** @return array[] Which source link changes between the two pulls. */
     public static function own_link_kinds(): array
     {
