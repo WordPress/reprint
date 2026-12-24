@@ -386,6 +386,24 @@ class EdgeCasesTest extends MySQLDumpProducerTestBase
         $this->assertDatabasesEqual($this->pdo, $importPdo, ['t_partial_zero']);
     }
 
+    /**
+     * A source session with ANSI_QUOTES makes SHOW CREATE TABLE quote
+     * identifiers with double quotes. The dump header sets the target
+     * SQL_MODE without ANSI_QUOTES, so the DDL must use default backticks.
+     */
+    public function testAnsiQuotesSourceSqlModeProducesImportableDdl(): void
+    {
+        $this->pdo->exec("SET SESSION sql_mode = 'ANSI'");
+        $this->pdo->exec("CREATE TABLE ansi_quoted (id INT PRIMARY KEY, label VARCHAR(50))");
+        $this->pdo->exec("INSERT INTO ansi_quoted VALUES (1, 'quoted')");
+
+        $sql = $this->getDumpSQL();
+
+        $this->assertStringContainsString('CREATE TABLE `ansi_quoted`', $sql);
+        $importPdo = $this->executeDumpInNewDatabase($sql);
+        $this->assertDatabasesEqual($this->pdo, $importPdo, ['ansi_quoted']);
+    }
+
     // ──────────────────────────────────────────────────
     // Very wide tables (many columns)
     // ──────────────────────────────────────────────────
