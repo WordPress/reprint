@@ -201,6 +201,16 @@ class MySQLDumpProducer
     public function __construct($db, $options = [])
     {
         $this->db = $db;
+        // ANSI_QUOTES (enabled by sql_mode=ANSI) makes SHOW CREATE TABLE quote
+        // identifiers with double quotes. The dump header sets the target
+        // SQL_MODE without ANSI_QUOTES, so read source DDL with default
+        // identifier quoting and string escaping. SQLite adapters and test
+        // doubles do not use MySQL session SQL modes.
+        $is_mysql = $db instanceof WpdbDriverPDO
+            || ( $db instanceof \PDO && $db->getAttribute(\PDO::ATTR_DRIVER_NAME) === 'mysql' );
+        if ($is_mysql) {
+            $db->query("SET SESSION sql_mode = ''");
+        }
         $this->emit_create_table = (bool) ( $options["create_table_query"] ?? true );
 
         $detected_source_max_allowed_packet = $this->detect_max_allowed_packet();
