@@ -54,6 +54,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           extensions: pdo, pdo_mysql, pdo_sqlite, mysqli, json, hash, zlib, mbstring, gd
+          coverage: none
 
       - run: composer install --no-interaction --prefer-dist
 
@@ -108,6 +109,7 @@ jobs:
         with:
           php-version: '8.4'
           extensions: pdo, pdo_mysql, pdo_sqlite, mysqli, json, hash, zlib, mbstring
+          coverage: none
       - run: composer install --no-interaction --prefer-dist
       - name: Force InnoDB in the disposable test server
         run: |
@@ -150,6 +152,7 @@ jobs:
         with:
           php-version: '8.2'
           extensions: pdo, pdo_mysql, pdo_sqlite, mysqli, curl, mbstring
+          coverage: none
       - run: composer install --no-interaction --prefer-dist
       - name: Run endpoint without PDO and client without pdo_mysql
         working-directory: tests
